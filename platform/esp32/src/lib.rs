@@ -451,6 +451,10 @@ impl Platform for EspPlatform {
         esp::now_seconds()
     }
 
+    fn set_wall_clock(&self, unix_seconds: u32) {
+        esp::set_wall_clock(unix_seconds)
+    }
+
     fn set_wall_clock_if_forward(&self, unix_seconds: u32) -> bool {
         esp::set_wall_clock_if_forward(unix_seconds)
     }

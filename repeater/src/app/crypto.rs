@@ -356,6 +356,8 @@ mod tests {
         fn set_wall_clock_if_forward(&self, _: u32) -> bool {
             false
         }
+
+        fn set_wall_clock(&self, _: u32) {}
         fn random_u32(&self) -> u32 {
             1
         }

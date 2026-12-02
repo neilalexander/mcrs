@@ -91,6 +91,11 @@ impl Platform for NrfPlatform {
         true
     }
 
+    fn set_wall_clock(&self, unix_seconds: u32) {
+        self.wall_clock_offset
+            .set(unix_seconds.saturating_sub(uptime_seconds()));
+    }
+
     fn random_u32(&self) -> u32 {
         self.rng.borrow_mut().blocking_next_u32()
     }

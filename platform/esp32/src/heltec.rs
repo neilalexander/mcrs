@@ -34,7 +34,8 @@ const OTA_HTTP_PORT: u16 = 80;
 const NTP_PORT: u16 = 123;
 const NTP_UNIX_EPOCH_OFFSET: u32 = 2_208_988_800;
 const NTP_RETRY_SECONDS: u64 = 60;
-const NTP_REFRESH_SECONDS: u64 = 6 * 60 * 60;
+const NTP_REFRESH_SECONDS: u64 = 60 * 60;
+const NTP_MAX_BACKWARD_STEP_SECONDS: u32 = 60;
 const OTA_DHCP_SERVER_PORT: u16 = 67;
 const OTA_DHCP_CLIENT_PORT: u16 = 68;
 const OTA_CLIENT_IP: embassy_net::Ipv4Address = embassy_net::Ipv4Address::new(192, 168, 4, 2);
@@ -379,9 +380,14 @@ async fn ntp_loop(
             .await;
         let delay_seconds = match sync_ntp(&context, stack, &host).await {
             Some(unix_seconds) => {
-                if context.platform.set_wall_clock_if_forward(unix_seconds) {
-                    info!("NTP: synchronized unix={}", unix_seconds);
-                }
+                let current = context.platform.now_seconds();
+                let adjusted = if unix_seconds < current {
+                    unix_seconds.max(current.saturating_sub(NTP_MAX_BACKWARD_STEP_SECONDS))
+                } else {
+                    unix_seconds
+                };
+                context.platform.set_wall_clock(adjusted);
+                info!("NTP: synchronized unix={}", adjusted);
                 NTP_REFRESH_SECONDS
             }
             None => {

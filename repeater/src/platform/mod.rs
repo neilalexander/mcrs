@@ -47,6 +47,9 @@ pub trait Platform {
     /// Unix time in seconds, or the uptime until the clock has been set.
     fn now_seconds(&self) -> u32;
 
+    /// Sets the wall clock to the supplied Unix time, including backwards.
+    fn set_wall_clock(&self, unix_seconds: u32);
+
     /// Sets the wall clock unless that would move it backwards, and returns
     /// whether it changed.
     fn set_wall_clock_if_forward(&self, unix_seconds: u32) -> bool;

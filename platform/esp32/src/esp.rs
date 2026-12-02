@@ -763,6 +763,11 @@ pub fn set_wall_clock_if_forward(unix_seconds: u32) -> bool {
         return false;
     }
 
+    set_wall_clock(unix_seconds);
+    true
+}
+
+pub fn set_wall_clock(unix_seconds: u32) {
     let uptime = uptime_seconds();
     critical_section::with(|cs| {
         WALL_CLOCK_OFFSET_SECONDS
@@ -770,7 +775,6 @@ pub fn set_wall_clock_if_forward(unix_seconds: u32) -> bool {
             .set(unix_seconds.saturating_sub(uptime));
     });
     refresh_retained_wall_clock(unix_seconds);
-    true
 }
 
 /// Enters deep sleep after the board has shut down its external peripherals.
