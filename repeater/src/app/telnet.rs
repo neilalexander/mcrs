@@ -34,6 +34,7 @@ pub async fn serve<P: Platform, S: Storage>(
     loop {
         let replaced = session_or_accept(&mut session_socket, &mut incoming_socket, context).await;
         session_socket.abort();
+        let _ = session_socket.flush().await;
         if !replaced {
             accept_connection(&mut incoming_socket).await;
         }
