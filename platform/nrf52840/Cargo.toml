@@ -6,6 +6,10 @@ edition = "2024"
 [dependencies]
 mcrs-repeater = { path = "../../repeater" }
 mcrs-sx1262 = { path = "../peripherals/sx1262" }
+mcrs-ahtx0 = { path = "../peripherals/ahtx0" }
+mcrs-sht3x = { path = "../peripherals/sht3x" }
+mcrs-sht4x = { path = "../peripherals/sht4x" }
+mcrs-shtc3 = { path = "../peripherals/shtc3" }
 
 embassy-executor = { version = "0.10.0", features = [
     "platform-cortex-m",
@@ -38,6 +42,9 @@ cortex-m-rt = "0.7.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 
 embedded-hal-bus = { version = "0.3.0", features = ["async", "defmt-03"] }
+# Shares the Grove I2C bus between the sensor drivers; match embassy-nrf's versions.
+embassy-embedded-hal = { version = "0.6.0", default-features = false }
+embassy-sync = "0.8.0"
 embedded-alloc = "0.7.0"
 embedded-storage = "0.3.1"
 embassy-usb = { version = "0.6.0", features = ["defmt"] }

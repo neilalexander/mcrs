@@ -1,10 +1,13 @@
-//! MCRS repeater for the SenseCAP Solar Node P1 with a USB CDC terminal.
+//! MCRS repeater for the SenseCAP Solar Node P1 with a USB CDC terminal. It
+//! reports a temperature and humidity sensor on the Grove port when one is
+//! fitted.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
 use defmt_rtt as _;
+use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_nrf::{
     bind_interrupts,
     gpio::{Input, Level, Output, OutputDrive, Pull},
@@ -12,27 +15,39 @@ use embassy_nrf::{
     peripherals,
     rng::Rng,
     spim::{self, Spim},
+    twim::{self, Twim},
 };
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, mutex::Mutex};
 use embassy_time::Delay;
 use embedded_alloc::LlffHeap as Heap;
 use embedded_hal_bus::spi::ExclusiveDevice;
+use mcrs_ahtx0::Ahtx0;
 use mcrs_nrf::{
     HEAP_SIZE, NrfPlatform, NrfStorage,
     battery::{BatteryConfig, NrfBattery},
+    sensors::NrfSensors,
     sleep, usb_console,
 };
 use mcrs_repeater::{
     Repeater,
     app::config::AppConfig,
+    first_of,
     platform::{
         NoDisplay,
         led::{GpioLed, PinState},
+        temp_humidity::TempHumidity,
     },
 };
+use mcrs_sht3x::Sht3x;
+use mcrs_sht4x::{Address as Sht4xAddress, Sht4x};
+use mcrs_shtc3::Shtc3;
 use mcrs_sx1262::{BoardConfig, Sx1262, TcxoCtrlVoltage};
 use panic_probe as _;
 
 const MODEL: &str = "SenseCAP Solar Node P1";
+/// Telemetry channel for the Grove temperature and humidity sensor. Channel 1
+/// is the nRF52840's own temperature.
+const GROVE_SENSOR_CHANNEL: u8 = 2;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
@@ -42,6 +57,7 @@ bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
     SAADC => embassy_nrf::saadc::InterruptHandler;
+    TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
     TWISPI1 => spim::InterruptHandler<peripherals::TWISPI1>;
 });
 
@@ -125,7 +141,35 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     .unwrap();
     let mut display = NoDisplay;
     let mut button = Input::new(p.P1_07, Pull::Up);
-    let mut sensors = mcrs_nrf::sensors::NrfSensors(embassy_nrf::temp::Temp::new(p.TEMP, Irqs));
+
+    // The Grove port has SDA on P0.09 and SCL on P0.10. Each supported sensor
+    // gets a handle to the bus, and the first to answer is used.
+    let mut twim_config = twim::Config::default();
+    twim_config.sda_pullup = true;
+    twim_config.scl_pullup = true;
+    // EasyDMA cannot send commands that the compiler has placed in flash.
+    let mut twim_ram_buffer = [0u8; 16];
+    let grove = Mutex::<NoopRawMutex, _>::new(Twim::new(
+        p.TWISPI0,
+        Irqs,
+        p.P0_09,
+        p.P0_10,
+        twim_config,
+        &mut twim_ram_buffer,
+    ));
+    // The SHT4x goes first, as it shares its addresses with the SHT3x.
+    let grove_sensor = first_of!(
+        Sht4x::new(I2cDevice::new(&grove), Sht4xAddress::Address0x44, Delay),
+        Sht4x::new(I2cDevice::new(&grove), Sht4xAddress::Address0x45, Delay),
+        Sht3x::new(I2cDevice::new(&grove), 0x44, Delay),
+        Sht3x::new(I2cDevice::new(&grove), 0x45, Delay),
+        Shtc3::new(I2cDevice::new(&grove), Delay),
+        Ahtx0::new(I2cDevice::new(&grove), Delay),
+    );
+    let mut sensors = (
+        NrfSensors(embassy_nrf::temp::Temp::new(p.TEMP, Irqs)),
+        TempHumidity::new(grove_sensor, GROVE_SENSOR_CHANNEL),
+    );
 
     let repeater = Repeater::new(
         platform,
@@ -156,6 +200,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     rx_enable.set_low();
     drop(spim);
     drop(sensors);
+    drop(grove);
     if !radio_asleep {
         reset.set_low();
     }

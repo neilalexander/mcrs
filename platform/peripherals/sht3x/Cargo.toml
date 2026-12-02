@@ -1,0 +1,10 @@
+[package]
+name = "mcrs-sht3x"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mcrs-repeater = { path = "../../../repeater" }
+
+embedded-hal-async = "1.0.0"
+embedded-sht3x = { version = "0.2.0", features = ["async"] }

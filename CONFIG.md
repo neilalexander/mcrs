@@ -74,6 +74,12 @@ set lat 51.494720
 set lon -0.135278
 ```
 
+## Sensors
+
+The repeater samples its sensors for remote telemetry every `sensor.interval` minutes (default `10`; `0` disables them). The `sensors` command shows the latest readings. Channel 1 describes the repeater itself, for example the nRF52840's internal temperature, and external sensors use channel 2.
+
+On the SenseCAP Solar Node, a temperature and humidity sensor on the Grove port is found automatically and reported on channel 2. Sensirion SHT4x, SHT3x and SHTC3 sensors, and Aosong AHT10, AHT20 and DHT20 sensors, are supported.
+
 ## ACLs
 
 In addition to the password login method, ACLs can be set to allow certain companion devices admin access with or without the password, for convenience. Similarly, you can deny login altogether to certain companion devices using their public key.

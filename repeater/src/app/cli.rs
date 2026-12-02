@@ -8,7 +8,7 @@ use crate::{
     },
     platform::{
         OtaStatus, Platform, Storage,
-        sensors::{CHANNEL_SELF, SensorValue},
+        sensors::{CHANNEL_SELF, SensorReadings, SensorValue},
     },
 };
 use alloc::{format, string::String, vec, vec::Vec};
@@ -1030,6 +1030,7 @@ async fn handle_command<P: Platform, S: Storage>(
                 String::from("Error - clock cannot go backwards")
             }
         }
+        "sensors" => sensors_text(&context.sensor_readings.borrow()),
         "status" => status_text(context),
         "board" => String::from(context.platform.model()),
         "ver" | "version" => String::from(FIRMWARE_VERSION),
@@ -2151,6 +2152,38 @@ fn help_text() -> String {
     String::from("Help: https://github.com/neilalexander/mcrs/blob/main/CONFIG.md")
 }
 
+fn sensors_text(readings: &SensorReadings) -> String {
+    let mut output = String::new();
+    for reading in readings.iter() {
+        let channel = reading.channel;
+        let _ = match reading.value {
+            SensorValue::Temperature(decicelsius) => writeln!(
+                output,
+                "Channel {channel}: temperature {}C",
+                format_fixed(decicelsius.into(), 10)
+            ),
+            SensorValue::RelativeHumidity(half_percent) => writeln!(
+                output,
+                "Channel {channel}: humidity {}%",
+                format_fixed(i32::from(half_percent) * 5, 10)
+            ),
+            value => writeln!(output, "Channel {channel}: LPP type {}", value.lpp_type()),
+        };
+    }
+    if output.is_empty() {
+        output.push_str("No sensor readings");
+    }
+    output
+}
+
+/// `value / scale`, with as many decimal places as `scale` has zeros.
+fn format_fixed(value: i32, scale: u32) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    let value = value.unsigned_abs();
+    let places = scale.ilog10() as usize;
+    format!("{sign}{}.{:0places$}", value / scale, value % scale)
+}
+
 fn status_text<P: Platform, S: Storage>(context: &AppContext<P, S>) -> String {
     let status = context.status();
     let mut output = String::new();
@@ -2461,6 +2494,7 @@ mod tests {
             "erase config",
             "reboot",
             "hibernate 60",
+            "sensors",
         ] {
             for request in authenticated {
                 assert!(request.allows_command(command), "{command}");
@@ -2575,6 +2609,27 @@ mod tests {
             &mut unknown,
         );
         assert_eq!(&unknown[4..6], &[0, 0]);
+    }
+
+    #[test]
+    fn sensor_readings_are_listed_with_units() {
+        use crate::platform::sensors::{SensorReadings, SensorValue};
+
+        let mut readings = SensorReadings::default();
+        assert_eq!(super::sensors_text(&readings), "No sensor readings");
+        assert!(readings.push(1, SensorValue::Temperature(-5)));
+        assert!(readings.push(2, SensorValue::Temperature(245)));
+        assert!(readings.push(2, SensorValue::RelativeHumidity(113)));
+        assert!(readings.push(2, SensorValue::Voltage(420)));
+        assert_eq!(
+            super::sensors_text(&readings),
+            "Channel 1: temperature -0.5C\n\
+             Channel 2: temperature 24.5C\n\
+             Channel 2: humidity 56.5%\n\
+             Channel 2: LPP type 116\n"
+        );
+        assert_eq!(super::format_fixed(3_520, 100), "35.20");
+        assert_eq!(super::format_fixed(-7, 100), "-0.07");
     }
 
     #[test]
