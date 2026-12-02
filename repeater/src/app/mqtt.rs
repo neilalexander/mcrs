@@ -314,7 +314,7 @@ pub fn packet_json(event: &PacketEvent, public_key: &[u8; 32], origin: &str) -> 
         Direction::Tx => "tx",
     };
     format!(
-        "{{\"origin\":\"{}\",\"origin_id\":\"{}\",\"type\":\"PACKET\",\"direction\":\"{direction}\",\"raw\":\"{}\",\"RSSI\":{},\"SNR\":{}}}",
+        "{{\"origin\":\"{}\",\"origin_id\":\"{}\",\"type\":\"PACKET\",\"direction\":\"{direction}\",\"raw\":\"{}\",\"RSSI\":\"{}\",\"SNR\":\"{}\"}}",
         escape_json(origin),
         hex(public_key),
         hex(&event.payload),
@@ -708,7 +708,7 @@ mod tests {
             assert_eq!(
                 packet_json(&event, &public_key, "Repeater \"北\"\n\\"),
                 format!(
-                    "{{\"origin\":\"Repeater \\\"北\\\"\\u000a\\\\\",\"origin_id\":\"{key}\",\"type\":\"PACKET\",\"direction\":\"{label}\",\"raw\":\"12ABFF\",\"RSSI\":-93,\"SNR\":4.00}}"
+                    "{{\"origin\":\"Repeater \\\"北\\\"\\u000a\\\\\",\"origin_id\":\"{key}\",\"type\":\"PACKET\",\"direction\":\"{label}\",\"raw\":\"12ABFF\",\"RSSI\":\"-93\",\"SNR\":\"4.00\"}}"
                 )
             );
         }
@@ -873,7 +873,7 @@ mod tests {
             let event = PacketEvent::new(Direction::Rx, &[0], -93, quarters);
             let json = packet_json(&event, &[0; 32], "Repeater");
             assert!(
-                json.ends_with(&format!("\"RSSI\":-93,\"SNR\":{db}}}")),
+                json.ends_with(&format!("\"RSSI\":\"-93\",\"SNR\":\"{db}\"}}")),
                 "{json}"
             );
         }
