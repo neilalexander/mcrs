@@ -5,6 +5,7 @@ use embedded_io_async::Write as _;
 
 const TELNET_PORT: u16 = 23;
 const LINE_BUFFER_LEN: usize = 160;
+const READ_TIMEOUT_SECONDS: u64 = 5 * 60;
 const IAC: u8 = 255;
 
 pub async fn serve<P: Platform, S: Storage>(
@@ -19,15 +20,45 @@ pub async fn serve<P: Platform, S: Storage>(
         "Wi-Fi: privileged CLI listening on telnet port {}",
         TELNET_PORT
     );
+    let mut session_rx = [0u8; 512];
+    let mut session_tx = [0u8; 1024];
+    let mut incoming_rx = [0u8; 512];
+    let mut incoming_tx = [0u8; 1024];
+    let mut session_socket =
+        embassy_net::tcp::TcpSocket::new(stack, &mut session_rx, &mut session_tx);
+    let mut incoming_socket =
+        embassy_net::tcp::TcpSocket::new(stack, &mut incoming_rx, &mut incoming_tx);
+    accept_connection(&mut incoming_socket).await;
+    core::mem::swap(&mut session_socket, &mut incoming_socket);
+    info!("Wi-Fi: telnet CLI client connected");
     loop {
-        let mut rx_buffer = [0u8; 512];
-        let mut tx_buffer = [0u8; 1024];
-        let mut socket = embassy_net::tcp::TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
-        if socket.accept(TELNET_PORT).await.is_ok() {
-            info!("Wi-Fi: telnet CLI client connected");
-            let _ = handle_connection(&mut socket, context).await;
+        let replaced = session_or_accept(&mut session_socket, &mut incoming_socket, context).await;
+        session_socket.abort();
+        if !replaced {
+            accept_connection(&mut incoming_socket).await;
         }
-        socket.abort();
+        core::mem::swap(&mut session_socket, &mut incoming_socket);
+        info!("Wi-Fi: telnet CLI client connected");
+    }
+}
+
+async fn accept_connection(socket: &mut embassy_net::tcp::TcpSocket<'_>) {
+    while socket.accept(TELNET_PORT).await.is_err() {}
+}
+
+async fn session_or_accept<P: Platform, S: Storage>(
+    active: &mut embassy_net::tcp::TcpSocket<'_>,
+    standby: &mut embassy_net::tcp::TcpSocket<'_>,
+    context: &AppContext<P, S>,
+) -> bool {
+    match embassy_futures::select::select(
+        handle_connection(active, context),
+        standby.accept(TELNET_PORT),
+    )
+    .await
+    {
+        embassy_futures::select::Either::First(_) => false,
+        embassy_futures::select::Either::Second(result) => result.is_ok(),
     }
 }
 
@@ -51,7 +82,15 @@ async fn handle_connection<P: Platform, S: Storage>(
     let mut telnet_bytes_left = 0u8;
     let mut last_was_cr = false;
     loop {
-        let count = socket.read(&mut input).await.map_err(|_| ())?;
+        let count = match embassy_futures::select::select(
+            socket.read(&mut input),
+            embassy_time::Timer::after_secs(READ_TIMEOUT_SECONDS),
+        )
+        .await
+        {
+            embassy_futures::select::Either::First(result) => result.map_err(|_| ())?,
+            embassy_futures::select::Either::Second(()) => return Err(()),
+        };
         if count == 0 {
             return Ok(());
         }

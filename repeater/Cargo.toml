@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 
 [features]
-mqtt = ["dep:embassy-time","dep:base64", "dep:sha1", "dep:embedded-tls", "dep:rand_core", "dep:time"]
+mqtt = ["dep:base64", "dep:sha1", "dep:embedded-tls", "dep:rand_core", "dep:time"]
 
 [dependencies]
 mcrs-protocol = { path = "../protocol" }
@@ -20,7 +20,7 @@ embedded-hal-async = "1.0.0"
 embedded-io-async = "0.7.0"
 
 embassy-net = { version = "0.9.1", features = ["dhcpv4", "dns", "medium-ethernet", "proto-ipv4", "tcp", "udp"] }
-embassy-time = { version = "0.5.1", optional = true }
+embassy-time = "0.5.1"
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.1"
 
