@@ -1,6 +1,18 @@
 name: Build Images
 
 on:
+  workflow_call:
+    inputs:
+      REF:
+        description: "MCRS tag, branch or commit SHA to build"
+        required: false
+        type: string
+        default: ""
+      PROFILE:
+        description: "Profile (filename in profiles/ or repository-relative path)"
+        required: false
+        type: string
+        default: ""
   push:
     branches: [main]
     tags: ["v[0-9]*"]
@@ -63,6 +75,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
+          repository: neilalexander/mcrs
           ref: ${{ inputs.REF || '' }}
           fetch-depth: 0
 
@@ -133,6 +146,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
+          repository: neilalexander/mcrs
           ref: ${{ inputs.REF || '' }}
           fetch-depth: 0
 
