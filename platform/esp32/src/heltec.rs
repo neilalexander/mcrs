@@ -222,11 +222,12 @@ async fn run_ota_station_mode<'a>(
         warn!("Wi-Fi: power saving setup failed: {}", error);
     }
 
-    // DHCP, DNS, NTP, Telnet and OTA can each hold a socket concurrently.
+    // DNS and DHCP each use one socket; NTP and OTA use one each; Telnet uses
+    // two so it can accept a replacement client while serving the current one.
     #[cfg(not(feature = "mqtt"))]
-    const SOCKET_COUNT: usize = 5;
+    const SOCKET_COUNT: usize = 6;
     #[cfg(feature = "mqtt")]
-    const SOCKET_COUNT: usize = 5 + mcrs_repeater::app::config::MQTT_SERVER_COUNT;
+    const SOCKET_COUNT: usize = 6 + mcrs_repeater::app::config::MQTT_SERVER_COUNT;
     static STACK_RESOURCES: StaticCell<embassy_net::StackResources<SOCKET_COUNT>> =
         StaticCell::new();
     let stack_resources = STACK_RESOURCES.init(embassy_net::StackResources::new());
