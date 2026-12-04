@@ -53,13 +53,13 @@ async fn session_or_accept<P: Platform, S: Storage>(
     context: &AppContext<P, S>,
 ) -> bool {
     match embassy_futures::select::select(
-        handle_connection(active, context),
         standby.accept(TELNET_PORT),
+        handle_connection(active, context),
     )
     .await
     {
-        embassy_futures::select::Either::First(_) => false,
-        embassy_futures::select::Either::Second(result) => result.is_ok(),
+        embassy_futures::select::Either::First(result) => result.is_ok(),
+        embassy_futures::select::Either::Second(_) => false,
     }
 }
 
