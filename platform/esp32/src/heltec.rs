@@ -285,7 +285,7 @@ async fn run_ota_station_mode<'a>(
             if let Some(config) = stack.config_v4() {
                 context
                     .platform
-                    .set_wifi_status(Some((ssid, config.address.address())));
+                    .set_wifi_status(Some((ssid.clone(), Some(config.address.address()))));
                 info!(
                     "Wi-Fi: station connected address={} ota=http://{}:{}/",
                     config.address,
@@ -293,8 +293,14 @@ async fn run_ota_station_mode<'a>(
                     OTA_HTTP_PORT
                 );
             } else {
+                context
+                    .platform
+                    .set_wifi_status(Some((ssid.clone(), None)));
                 info!("Wi-Fi: station connected");
             }
+            let configured_ip = stack
+                .config_v4()
+                .map(|config| config.address.address());
             {
                 let mut server = pin!(serve_ota(stack, context));
                 let mut ntp = pin!(ntp_loop(stack, context));
@@ -322,6 +328,7 @@ async fn run_ota_station_mode<'a>(
                 ));
                 let mut signal = pin!(context.platform.handle_wifi_signal_requests(&controller));
                 let mut disconnected = pin!(controller.wait_for_disconnect_async());
+                let mut reported_ip = configured_ip;
                 poll_fn(|cx| {
                     let _ = signal.as_mut().poll(cx);
                     if let Poll::Ready(never) = server.as_mut().poll(cx) {
@@ -339,19 +346,35 @@ async fn run_ota_station_mode<'a>(
                             match never {}
                         }
                     }
-                    if disconnected.as_mut().poll(cx).is_ready() {
+                    let current_ip = stack
+                        .config_v4()
+                        .map(|config| config.address.address());
+                    if current_ip != reported_ip {
+                        context
+                            .platform
+                            .set_wifi_status(Some((ssid.clone(), current_ip)));
+                        reported_ip = current_ip;
+                    }
+                    if current_ip != configured_ip {
+                        warn!(
+                            "Wi-Fi: IPv4 address changed from {:?} to {:?}; restarting network services",
+                            configured_ip,
+                            current_ip
+                        );
+                        Poll::Ready(())
+                    } else if disconnected.as_mut().poll(cx).is_ready() {
                         Poll::Ready(())
                     } else {
                         Poll::Pending
                     }
                 })
                 .await;
-                context.platform.set_wifi_status(None);
                 #[cfg(feature = "mqtt")]
                 mcrs_repeater::app::mqtt::client::disconnected(context).await;
             }
             warn!("Wi-Fi: station disconnected; reconnecting");
             let _ = controller.disconnect_async().await;
+            context.platform.set_wifi_status(None);
             embassy_time::Timer::after_secs(5).await;
         }
     });

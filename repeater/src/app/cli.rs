@@ -11,7 +11,7 @@ use crate::{
         sensors::{CHANNEL_SELF, SensorValue},
     },
 };
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 use core::fmt::Write;
 use defmt::{debug, info, warn};
 use embedded_io_async::Read;
@@ -762,6 +762,9 @@ async fn handle_command<P: Platform, S: Storage>(
                     let signal = signal
                         .map(|rssi| format!("{rssi} dBm"))
                         .unwrap_or_else(|| String::from("unavailable"));
+                    let ip = ip
+                        .map(|ip| ip.to_string())
+                        .unwrap_or_else(|| String::from("unavailable (DHCP pending/lost)"));
                     format!("Connected to {ssid}\nIP: {ip}, Signal: {signal}")
                 }
                 None => String::from("Not connected"),

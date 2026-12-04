@@ -74,11 +74,12 @@ pub trait Platform {
         false
     }
 
-    /// The connected station network, IPv4 address and signal strength in dBm.
+    /// The connected station network, optional IPv4 address and signal strength in dBm.
+    /// The network can remain connected while DHCP has not provided a valid address.
     /// Boards without Wi-Fi report no connection.
     fn wifi_status(
         &self,
-    ) -> impl Future<Output = Option<(alloc::string::String, core::net::Ipv4Addr, Option<i32>)>>
+    ) -> impl Future<Output = Option<(alloc::string::String, Option<core::net::Ipv4Addr>, Option<i32>)>>
     {
         async { None }
     }

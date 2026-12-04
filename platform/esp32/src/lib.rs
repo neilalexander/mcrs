@@ -345,7 +345,7 @@ pub struct EspPlatform {
     ota_requested: Cell<bool>,
     /// Where the Wi-Fi task serves the page, once it has an address.
     ota_address: Cell<Option<SocketAddrV4>>,
-    wifi_status: RefCell<Option<(alloc::string::String, core::net::Ipv4Addr)>>,
+    wifi_status: RefCell<Option<(alloc::string::String, Option<core::net::Ipv4Addr>)>>,
     wifi_signal_lock: Mutex<CriticalSectionRawMutex, ()>,
     wifi_signal_requested: Signal<CriticalSectionRawMutex, ()>,
     wifi_signal_ready: Signal<CriticalSectionRawMutex, Option<i32>>,
@@ -388,7 +388,7 @@ impl EspPlatform {
 
     pub(crate) fn set_wifi_status(
         &self,
-        status: Option<(alloc::string::String, core::net::Ipv4Addr)>,
+        status: Option<(alloc::string::String, Option<core::net::Ipv4Addr>)>,
     ) {
         if status.is_none() {
             self.wifi_signal_ready.signal(None);
@@ -481,7 +481,7 @@ impl Platform for EspPlatform {
 
     async fn wifi_status(
         &self,
-    ) -> Option<(alloc::string::String, core::net::Ipv4Addr, Option<i32>)> {
+    ) -> Option<(alloc::string::String, Option<core::net::Ipv4Addr>, Option<i32>)> {
         let _guard = self.wifi_signal_lock.lock().await;
         if self.wifi_status.borrow().is_none() {
             return None;
