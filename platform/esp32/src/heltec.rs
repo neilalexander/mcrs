@@ -3,6 +3,7 @@ use alloc::{format, string::String};
 use core::{
     future::{Future, poll_fn},
     pin::pin,
+    sync::atomic::{AtomicBool, Ordering},
     task::Poll,
 };
 use defmt::{debug, error, info, warn};
@@ -36,6 +37,7 @@ const NTP_UNIX_EPOCH_OFFSET: u32 = 2_208_988_800;
 const NTP_RETRY_SECONDS: u64 = 60;
 const NTP_REFRESH_SECONDS: u64 = 60 * 60;
 const NTP_MAX_BACKWARD_STEP_SECONDS: u32 = 60;
+static NTP_SYNCED_AFTER_BOOT: AtomicBool = AtomicBool::new(false);
 const OTA_DHCP_SERVER_PORT: u16 = 67;
 const OTA_DHCP_CLIENT_PORT: u16 = 68;
 const OTA_CLIENT_IP: embassy_net::Ipv4Address = embassy_net::Ipv4Address::new(192, 168, 4, 2);
@@ -405,10 +407,11 @@ async fn ntp_loop(
         let delay_seconds = match sync_ntp(&context, stack, &host).await {
             Some(unix_seconds) => {
                 let current = context.platform.now_seconds();
-                let adjusted = if unix_seconds < current {
-                    unix_seconds.max(current.saturating_sub(NTP_MAX_BACKWARD_STEP_SECONDS))
-                } else {
+                let first_sync = !NTP_SYNCED_AFTER_BOOT.swap(true, Ordering::Relaxed);
+                let adjusted = if first_sync || unix_seconds >= current {
                     unix_seconds
+                } else {
+                    unix_seconds.max(current.saturating_sub(NTP_MAX_BACKWARD_STEP_SECONDS))
                 };
                 context.platform.set_wall_clock(adjusted);
                 info!("NTP: synchronized unix={}", adjusted);
