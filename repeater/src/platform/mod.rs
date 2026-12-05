@@ -17,6 +17,7 @@
 pub mod led;
 pub mod sensors;
 pub mod storage;
+pub mod temp_humidity;
 
 use crate::{app::config::RadioConfig, memory::MemoryProfile};
 use core::{convert::Infallible, future::Future, net::SocketAddrV4};

@@ -27,7 +27,8 @@ MCRS supports the following features:
   * Remote configuration and CLI access via remote repeater management.
   * CLI access also available via serial port and, optionally, via telnet over Wi-Fi.
 * Remote telemetry, including the neighbour list:
-  * Sensors are not yet supported.
+  * nRF52840 internal temperature.
+  * Grove temperature and humidity sensors on the SenseCAP Solar Node; see [CONFIG.md](CONFIG.md).
 * Regions:
   * Allow or deny regions and setting the default advert region works using standard `region put`, `region allowf`, `region denyf`, `region save` CLI commands.
   * Supports `region default` for scoping adverts to a default region.
@@ -53,7 +54,7 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Heltec v3: Tested, working.
 * Heltec v4: Tested on v4.3, working, but other board revisions untested.
 * Heltec WSL3: Untested.
-* Seeed Solar P1: Tested, working.
+* Seeed Solar P1: Tested, working. Grove temperature/humidity sensors: untested.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.
 

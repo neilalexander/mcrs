@@ -1,4 +1,14 @@
 [workspace]
-members = ["protocol", "repeater", "fuzz", "platform/peripherals/ssd1306", "platform/peripherals/sx1262"]
+members = [
+    "protocol",
+    "repeater",
+    "fuzz",
+    "platform/peripherals/ahtx0",
+    "platform/peripherals/sht3x",
+    "platform/peripherals/sht4x",
+    "platform/peripherals/shtc3",
+    "platform/peripherals/ssd1306",
+    "platform/peripherals/sx1262",
+]
 exclude = ["platform/esp32", "platform/nrf52840"]
 resolver = "3"
