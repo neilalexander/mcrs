@@ -56,11 +56,12 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Seeed Solar P1: Tested, working.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.
-* Heltec Mesh Node T096: Work in progress. Boots, with the USB console, battery
-  sensing and storage working; the SX1262 has not yet answered on the SPI bus, so
-  transmit and receive are unverified. The SX1262 sits behind a KCT8103L front end
-  that adds about 13 dB, so `radio.tx_power_dbm=9` gives roughly 22 dBm at the
-  antenna. The colour TFT and the UC6580 GNSS are not driven.
+* Heltec Mesh Node T096: Working. Based on the `t096` branch's init (SPIM1 for the
+  radio, Vext low, CTX high) with the front end modelled as a `RadioFrontend`.
+  Boots, receives, transmits and reports battery over the USB console. The colour
+  TFT and the UC6580 GNSS are not driven, and `radio.tx_power_dbm` is the SX1262
+  output — the KCT8103L adds about 13 dB, so 9 dBm gives roughly 22 dBm at the
+  antenna.
 
 ### Building
 
