@@ -4,6 +4,10 @@
 //! Pin map from Heltec's Mesh_Node_T096 schematic. The display and the
 //! UC6580 GNSS are not driven: repeaters run headless and MCRS has no
 //! sensors yet.
+//!
+//! Configured transmit power is the SX1262 output, as on every other board.
+//! The KCT8103L adds about 13 dB, so `radio.tx_power_dbm=9` puts roughly
+//! 22 dBm at the antenna.
 #![no_std]
 #![no_main]
 
@@ -30,7 +34,7 @@ use mcrs_repeater::{
     Repeater,
     app::config::AppConfig,
     platform::{
-        NoDisplay,
+        NoDisplay, RadioFrontend, RadioWithFrontend,
         led::{GpioLed, PinState},
     },
 };
@@ -38,9 +42,6 @@ use mcrs_sx1262::{BoardConfig, Sx1262, TcxoCtrlVoltage};
 use panic_probe as _;
 
 const MODEL: &str = "Heltec T096";
-
-/// The KCT8103L adds about 13 dB between the SX1262 and the antenna.
-const FRONTEND_GAIN_DBM: i8 = 13;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
@@ -52,6 +53,57 @@ bind_interrupts!(struct Irqs {
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
     SPIM3 => spim::InterruptHandler<peripherals::SPI3>;
 });
+
+/// The KCT8103L: a rail switch, a chip enable and a direction select.
+///
+/// DIO2 gates the PA on every transmission, so only the direction follows the
+/// radio here. Select low picks the receive LNA; high is transmit, and with
+/// the PA idle it is also the receive bypass path.
+struct T096Frontend {
+    power: Output<'static>,
+    enable: Output<'static>,
+    tx_select: Output<'static>,
+}
+
+impl T096Frontend {
+    async fn new(
+        mut power: Output<'static>,
+        mut enable: Output<'static>,
+        tx_select: Output<'static>,
+    ) -> Self {
+        let _ = power.set_high();
+        // The rail needs a moment before the front end is enabled.
+        Timer::after_millis(1).await;
+        let _ = enable.set_high();
+        let mut frontend = Self {
+            power,
+            enable,
+            tx_select,
+        };
+        frontend.set_rx_mode();
+        frontend
+    }
+}
+
+impl RadioFrontend for T096Frontend {
+    fn set_rx_mode(&mut self) {
+        let _ = self.power.set_high();
+        let _ = self.enable.set_high();
+        let _ = self.tx_select.set_low();
+    }
+
+    fn set_tx_mode(&mut self) {
+        let _ = self.power.set_high();
+        let _ = self.enable.set_high();
+        let _ = self.tx_select.set_high();
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.tx_select.set_low();
+        let _ = self.enable.set_low();
+        let _ = self.power.set_low();
+    }
+}
 
 #[embassy_executor::main]
 async fn main(_spawner: embassy_executor::Spawner) -> ! {
@@ -65,18 +117,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     config.dcdc.reg1 = true;
     let p = embassy_nrf::init(config);
 
-    // VFEM_Ctrl powers the front end, PA_CSD enables it and PA_CTX selects
-    // the transmit path. PA_CTX low selects the receive LNA; DIO2 gates the
-    // PA per transmission, so the select pin only follows the direction.
-    let mut fem_power = Output::new(p.P0_30, Level::Low, OutputDrive::Standard);
-    let mut fem_enable = Output::new(p.P0_12, Level::Low, OutputDrive::Standard);
-    let mut tx_select = Output::new(p.P1_09, Level::Low, OutputDrive::Standard);
-    fem_power.set_high();
-    Timer::after_millis(1).await;
-    fem_enable.set_high();
-
     // ADC_Ctrl enables the battery divider, which then stays on.
     let _battery_enable = Output::new(p.P1_15, Level::High, OutputDrive::Standard);
+
+    // Vext feeds the switched peripheral rail (display, GNSS and the radio
+    // supply); MeshCore raises it before the radio is initialised.
+    let _vext = Output::new(p.P0_26, Level::High, OutputDrive::Standard);
 
     let mut nss = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
     let mut reset = Output::new(p.P0_16, Level::Low, OutputDrive::Standard);
@@ -131,19 +177,25 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     let mut spim = Spim::new(p.SPI3, Irqs, p.P1_08, p.P0_14, p.P0_11, spi_config);
     let spi = ExclusiveDevice::new(&mut spim, &mut nss, Delay).unwrap();
 
-    let mut radio = Sx1262::new_with_switches(
-        spi,
-        &mut reset,
-        dio1,
-        busy,
-        None,
-        Some(&mut tx_select),
-        Delay,
-        BoardConfig {
-            tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
-            use_dcdc: true,
-            tx_power_offset_dbm: FRONTEND_GAIN_DBM,
-        },
+    let mut radio = RadioWithFrontend::new(
+        Sx1262::new(
+            spi,
+            &mut reset,
+            dio1,
+            busy,
+            None,
+            Delay,
+            BoardConfig {
+                tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
+                use_dcdc: true,
+            },
+        ),
+        T096Frontend::new(
+            Output::new(p.P0_30, Level::Low, OutputDrive::Standard),
+            Output::new(p.P0_12, Level::Low, OutputDrive::Standard),
+            Output::new(p.P1_09, Level::Low, OutputDrive::Standard),
+        )
+        .await,
     );
     let platform = NrfPlatform::new(MODEL, Rng::new_blocking(p.RNG));
 
@@ -181,14 +233,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     }
     let lowvoltage = context.with_config(|config| config.lowvoltage()).await;
     battery.shutdown();
+    // This also puts the front end back to sleep.
     sleep::shutdown_radio(&mut radio).await;
     drop(radio);
     drop(spim);
     drop(sensors);
     nss.set_low();
     reset.set_low();
-    // Put the front end back to sleep, matching the bootloader's pin state.
-    fem_enable.set_low();
-    fem_power.set_low();
     sleep::enter(sleep_request, lowvoltage, &mut battery).await
 }

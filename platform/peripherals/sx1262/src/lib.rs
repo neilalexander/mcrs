@@ -35,10 +35,6 @@ const MAX_PAYLOAD_LEN: u8 = 255;
 pub struct BoardConfig {
     pub tcxo_ctrl: Option<TcxoCtrlVoltage>,
     pub use_dcdc: bool,
-    /// Gain of an external front end between the SX1262 and the antenna, in
-    /// dB. Subtracted from the configured power, so configuration stays in
-    /// antenna terms.
-    pub tx_power_offset_dbm: i8,
 }
 
 impl BoardConfig {
@@ -46,7 +42,6 @@ impl BoardConfig {
         Self {
             tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
             use_dcdc: true,
-            tx_power_offset_dbm: 0,
         }
     }
 
@@ -54,7 +49,6 @@ impl BoardConfig {
         Self {
             tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
             use_dcdc: true,
-            tx_power_offset_dbm: 0,
         }
     }
 }
@@ -83,7 +77,6 @@ struct Hardware<SPI, CTRL, WAIT, DLY> {
     delay: DLY,
     board: BoardConfig,
     rx_enable: Option<CTRL>,
-    tx_enable: Option<CTRL>,
 }
 
 /// The driver, with the modulation and packet parameters of the repeater's
@@ -120,22 +113,6 @@ where
         delay: DLY,
         board: BoardConfig,
     ) -> Self {
-        Self::new_with_switches(spi, reset, dio1, busy, rx_enable, None, delay, board)
-    }
-
-    /// As [`Self::new`], for a board with a front end that needs a separate
-    /// transmit-path select pin as well as, or instead of, a receive enable.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_with_switches(
-        spi: SPI,
-        reset: CTRL,
-        dio1: WAIT,
-        busy: WAIT,
-        rx_enable: Option<CTRL>,
-        tx_enable: Option<CTRL>,
-        delay: DLY,
-        board: BoardConfig,
-    ) -> Self {
         Self {
             hardware: Some(Hardware {
                 spi,
@@ -145,7 +122,6 @@ where
                 delay,
                 board,
                 rx_enable,
-                tx_enable,
             }),
             started: None,
         }
@@ -256,11 +232,9 @@ where
             delay,
             board,
             rx_enable,
-            tx_enable,
         } = hardware;
 
-        let interface =
-            GenericSx126xInterfaceVariant::new(reset, dio1, busy, rx_enable, tx_enable)?;
+        let interface = GenericSx126xInterfaceVariant::new(reset, dio1, busy, rx_enable, None)?;
         let chip = Sx126x::new(
             spi,
             interface,
@@ -300,7 +274,7 @@ where
             modulation_params,
             rx_packet_params,
             tx_packet_params,
-            transmit_power_dbm: config.transmit_power_dbm - i32::from(board.tx_power_offset_dbm),
+            transmit_power_dbm: config.transmit_power_dbm,
             listening: false,
             receiving: false,
         })

@@ -150,6 +150,89 @@ pub trait Radio {
     fn shutdown(&mut self) -> impl Future<Output = Result<(), ()>>;
 }
 
+/// The switches, power amplifiers and low-noise amplifiers between the
+/// transceiver and the antenna. A board drives these as the radio changes
+/// direction; boards with no front end pass [`NoRadioFrontend`].
+pub trait RadioFrontend {
+    fn set_rx_mode(&mut self);
+    fn set_tx_mode(&mut self);
+    fn shutdown(&mut self);
+}
+
+/// A board with nothing between the transceiver and the antenna.
+#[allow(dead_code)]
+pub struct NoRadioFrontend;
+
+impl RadioFrontend for NoRadioFrontend {
+    fn set_rx_mode(&mut self) {}
+    fn set_tx_mode(&mut self) {}
+    fn shutdown(&mut self) {}
+}
+
+/// A radio and the front end that has to follow it: receive mode before
+/// listening, transmit mode around a send, and shutdown when the board sleeps.
+/// Without this every board's front end would need its own copy of that
+/// ordering.
+pub struct RadioWithFrontend<R, F> {
+    receiver: R,
+    frontend: F,
+}
+
+impl<R, F> RadioWithFrontend<R, F> {
+    pub fn new(receiver: R, frontend: F) -> Self {
+        Self { receiver, frontend }
+    }
+}
+
+impl<R, F> Radio for RadioWithFrontend<R, F>
+where
+    R: Radio,
+    F: RadioFrontend,
+{
+    async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
+        self.receiver.start(config).await
+    }
+
+    async fn start_receive(&mut self) -> Result<(), ()> {
+        self.frontend.set_rx_mode();
+        self.receiver.start_receive().await
+    }
+
+    async fn wait_for_irq(&mut self) -> Result<(), ()> {
+        self.receiver.wait_for_irq().await
+    }
+
+    async fn read_received(
+        &mut self,
+        buffer: &mut [u8],
+    ) -> Result<Option<ReceivedPacket>, ()> {
+        self.receiver.read_received(buffer).await
+    }
+
+    async fn channel_is_busy(&mut self) -> Result<bool, ()> {
+        self.frontend.set_rx_mode();
+        self.receiver.channel_is_busy().await
+    }
+
+    async fn sample_noise_floor(&mut self) -> Option<i16> {
+        self.receiver.sample_noise_floor().await
+    }
+
+    async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
+        self.frontend.set_tx_mode();
+        let result = self.receiver.transmit(payload).await;
+        self.frontend.set_rx_mode();
+        result
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ()> {
+        // Disable the front end even if the transceiver sleep command fails
+        // or stalls. No normal radio operations may run after this point.
+        self.frontend.shutdown();
+        self.receiver.shutdown().await
+    }
+}
+
 /// What the status screen shows.
 pub struct DisplayStatus<'a> {
     pub node_name: &'a str,
