@@ -28,13 +28,13 @@ The board task has three states, chosen once at start-up from the config:
 |---|---|---|
 | Disabled | `gps.enabled` off | `Vext` driven low, enable inactive, reset asserted. The UART is never opened. |
 | Continuous | enabled, `gps.interval 0` | Receiver powered for the life of the boot, sentences read as they arrive |
-| Polled | enabled, `gps.interval 1..168` | Receiver powered for one fix, then shut down until the next interval |
+| Polled | enabled, `gps.interval 1..168` | Receiver powered until it holds a fix, then shut down until the next interval |
 
 Constants that shape the loop:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `GNSS_POLL_TIMEOUT_SECONDS` | 240 | Longest a scheduled poll waits for a fix |
+| `GNSS_POLL_TIMEOUT_SECONDS` | 240 | Longest a poll waits to *refresh* a fix it already holds |
 | `GNSS_IDLE_TICK_SECONDS` | 5 | How often the idle wait notices a `gps poll` request |
 | `GNSS_FIX_TTL_SECONDS` | 300 | Fix lifetime when the receiver runs continuously |
 | `GNSS_VIEW_WINDOW_SECONDS` | 60 | How long a constellation's satellite count is trusted |
@@ -56,6 +56,16 @@ Each sentence type does one job:
 
 The per-constellation counts are summed, with a constellation dropped once it has not reported
 for 60 s. That is what `view` shows.
+
+**Acquiring the first fix.** A poll that starts without a fix has no time limit: it stays powered
+until sentences produce one, then shuts the receiver down and hands over to the interval. That
+matters at install time, when a cold receiver may need minutes, and after a move, when the old
+position is gone. A poll that already holds a fix gets the 240 s window instead, which is enough to
+refresh it.
+
+The trade-off is deliberate and worth stating: a node that is powered on with no sky view will
+keep the receiver running indefinitely, which is a continuous tens-of-milliamps drain until it
+either fixes or the battery is removed.
 
 **Fix lifetime.** A fix is usable until its age passes the lifetime the board set at start-up:
 300 s when continuous, and `interval + 240 s + 600 s` when polled, so the position survives the

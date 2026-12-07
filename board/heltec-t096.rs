@@ -251,7 +251,8 @@ const GNSS_VIEW_WINDOW_SECONDS: u32 = 60;
 /// How long a fix stays usable when the receiver runs continuously.
 const GNSS_FIX_TTL_SECONDS: u32 = 300;
 
-/// How long one poll waits for a fix before the receiver is shut down again.
+/// How long a poll waits to refresh an existing fix before shutting the
+/// receiver down. A poll that is still looking for its first fix has no limit.
 const GNSS_POLL_TIMEOUT_SECONDS: u32 = 240;
 
 /// How often the idle wait checks for a manual poll request.
@@ -305,16 +306,24 @@ async fn gnss_task(
 
     if interval_hours == 0 {
         power.power_on().await;
-        read_sentences(&mut uart, platform, context, None).await;
+        read_sentences(&mut uart, platform, context, None, false).await;
         return;
     }
 
     // Polled: awake for one fix, then unpowered until the next interval. The
     // receiver draws tens of milliamps, which a solar repeater cannot spare.
     loop {
+        // A receiver with no fix gets as long as it needs: a node that has just
+        // been installed can take minutes to see the sky, and one that gave up
+        // here would never fix at all. Once a fix is held, one window is enough
+        // to refresh it.
+        let has_fix = platform
+            .gnss_status()
+            .is_some_and(|status| status.quality > 0);
         power.power_on().await;
-        let deadline = Instant::now() + Duration::from_secs(GNSS_POLL_TIMEOUT_SECONDS.into());
-        read_sentences(&mut uart, platform, context, Some(deadline)).await;
+        let deadline =
+            has_fix.then(|| Instant::now() + Duration::from_secs(GNSS_POLL_TIMEOUT_SECONDS.into()));
+        read_sentences(&mut uart, platform, context, deadline, true).await;
         power.power_off();
 
         // Idle until the next scheduled poll, ticking so a manual request can
@@ -324,7 +333,7 @@ async fn gnss_task(
             if let Some(minutes) = platform.take_gnss_poll_request() {
                 power.power_on().await;
                 let deadline = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
-                read_sentences(&mut uart, platform, context, Some(deadline)).await;
+                read_sentences(&mut uart, platform, context, Some(deadline), true).await;
                 power.power_off();
             }
             if Instant::now() >= next {
@@ -376,6 +385,7 @@ async fn read_sentences(
     platform: &'static NrfPlatform,
     context: &'static AppContext<NrfPlatform, NrfStorage>,
     deadline: Option<Instant>,
+    stop_on_fix: bool,
 ) -> bool {
     let mut chunk = [0u8; 64];
     let mut line = [0u8; mcrs_nrf::gnss::MAX_SENTENCE_LEN];
@@ -484,7 +494,7 @@ async fn read_sentences(
                 _ => len = 0,
             }
         }
-        if fixed && deadline.is_some() {
+        if fixed && stop_on_fix {
             return true;
         }
     }
