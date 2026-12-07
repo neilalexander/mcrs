@@ -1,7 +1,7 @@
 //! The LoRa transceiver and board-specific RF frontend.
 
 use crate::app::config::RadioConfig;
-use core::future::Future;
+use core::{fmt, future::Future};
 
 /// A packet that [`Radio::read_received`] copied into the caller's buffer.
 pub struct ReceivedPacket {
@@ -27,6 +27,9 @@ pub enum ChannelStatus {
 /// explicit header, a CRC, standard IQ, the private sync word and a preamble of
 /// [`RadioConfig::PREAMBLE_LENGTH`] symbols.
 pub trait Radio {
+    /// Routes radio diagnostics to the local console.
+    fn set_console_log(&mut self, _log_fmt: fn(fmt::Arguments<'_>)) {}
+
     /// Sets the radio up with `config`, failing if the chip can't use a
     /// setting. The repeater calls this once, before any other method, and
     /// runs without the radio if it fails.
@@ -90,6 +93,10 @@ impl<R, F> BoardRadio<R, F> {
 }
 
 impl<R: Radio, F: RadioFrontend> Radio for BoardRadio<R, F> {
+    fn set_console_log(&mut self, log_fmt: fn(fmt::Arguments<'_>)) {
+        self.radio.set_console_log(log_fmt);
+    }
+
     async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
         self.radio.start(config).await
     }

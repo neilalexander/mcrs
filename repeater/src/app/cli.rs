@@ -14,6 +14,7 @@ use crate::{
 use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 use core::fmt::Write;
 use defmt::{debug, info, warn};
+use embassy_futures::select::{Either, select};
 use embedded_io_async::Read;
 use mcrs_protocol::{
     PERM_ACL_ADMIN, PERM_ACL_GUEST, Packet, Payload, RepeaterResponsePlaintext, RequestPlaintext,
@@ -153,19 +154,44 @@ where
 {
     let mut cli = Cli::new();
     let mut byte = [0u8];
+    let mut at_line_start = true;
 
     loop {
-        match console.read(&mut byte).await {
+        // Keep logs off the same line as a partially echoed command.
+        let input = if !at_line_start {
+            console.read(&mut byte).await
+        } else {
+            match select(
+                console.read(&mut byte),
+                crate::platform::CONSOLE_LOG.receive(),
+            )
+            .await
+            {
+                Either::First(input) => input,
+                Either::Second(line) => {
+                    let _ = console.write_all(line.as_bytes()).await;
+                    let _ = console.flush().await;
+                    continue;
+                }
+            }
+        };
+        match input {
             Ok(count) if count > 0 => {
                 let echo: &[u8] = match cli.echo_for_byte(byte[0]) {
                     SerialEcho::None => &[],
-                    SerialEcho::Byte => &byte,
+                    SerialEcho::Byte => {
+                        at_line_start = false;
+                        &byte
+                    }
                     SerialEcho::Bytes(bytes) => bytes,
                 };
                 if !echo.is_empty() {
                     // The echo is best effort; the command runs either way.
                     let _ = console.write_all(echo).await;
                     let _ = console.flush().await;
+                }
+                if matches!(byte[0], b'\r' | b'\n') {
+                    at_line_start = true;
                 }
                 if let Some(response) = cli.accept_byte(byte[0], context).await {
                     for line in response.text.lines() {
@@ -179,7 +205,10 @@ where
                 }
             }
             Ok(_) => {}
-            Err(_) => cli = Cli::new(),
+            Err(_) => {
+                cli = Cli::new();
+                at_line_start = true;
+            }
         }
     }
 }

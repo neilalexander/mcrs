@@ -135,6 +135,7 @@ where
     S: Storage,
     R: Radio,
 {
+    radio.set_console_log(crate::platform::log_fmt);
     let config = context.with_config(|config| config.radio()).await;
     if radio.start(config).await.is_err() {
         error!("Radio: start failed");

@@ -21,7 +21,7 @@ use esp_hal::{
     time::Instant,
 };
 use esp_println::println;
-use mcrs_repeater::VERSION;
+use mcrs_repeater::{VERSION, platform::CONSOLE_LOG_PREFIX};
 
 // Use the HAL's supported descriptor section, preserving the git-derived version.
 esp_bootloader_esp_idf::esp_app_desc!(
@@ -797,13 +797,13 @@ pub fn deep_sleep(duration: Duration) -> ! {
 pub fn reboot() -> ! {
     let seconds = now_seconds();
     refresh_retained_wall_clock(seconds);
-    println!("Rebooting");
+    println!("{CONSOLE_LOG_PREFIX}Rebooting");
     esp_hal::system::software_reset()
 }
 
 #[unsafe(export_name = "custom_halt")]
 pub extern "Rust" fn panic_reboot() -> ! {
-    println!("Panic: rebooting");
+    println!("{CONSOLE_LOG_PREFIX}Panic: rebooting");
     esp_hal::system::software_reset()
 }
 
@@ -884,6 +884,6 @@ fn init_heap() {
 }
 
 fn log_starting() {
-    println!("MCRS firmware {} starting on ESP", VERSION);
+    println!("{CONSOLE_LOG_PREFIX}MCRS firmware {VERSION} starting on ESP");
     esp_rom_sys::rom::ets_delay_us(10_000);
 }

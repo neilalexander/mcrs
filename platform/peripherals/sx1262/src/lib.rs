@@ -6,7 +6,7 @@ mod metrics;
 mod tests;
 
 use crate::metrics::PacketMetrics;
-use defmt::{Debug2Format, debug, error};
+use core::fmt;
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::{delay::DelayNs, digital::Wait, spi::SpiDevice};
 use lora_phy::{
@@ -73,6 +73,7 @@ where
     /// The hardware, until [`Radio::start`] hands it to the driver.
     hardware: Option<Hardware<SPI, CTRL, WAIT, DLY>>,
     started: Option<Started<SPI, CTRL, WAIT, DLY>>,
+    log_fmt: fn(fmt::Arguments<'_>),
 }
 
 struct Hardware<SPI, CTRL, WAIT, DLY> {
@@ -103,6 +104,7 @@ where
     receiving_until_ms: Option<u64>,
     receive_timeout_ms: u32,
     cad_duration_us: u32,
+    log_fmt: fn(fmt::Arguments<'_>),
 }
 
 impl<SPI, CTRL, WAIT, DLY> Sx1262<SPI, CTRL, WAIT, DLY>
@@ -132,13 +134,15 @@ where
                 rx_enable,
             }),
             started: None,
+            log_fmt: |_| {},
         }
     }
 
     fn started(&mut self) -> Result<&mut Started<SPI, CTRL, WAIT, DLY>, ()> {
+        let log_fmt = self.log_fmt;
         self.started
             .as_mut()
-            .ok_or_else(|| error!("sx1262: not started"))
+            .ok_or_else(|| log_fmt(format_args!("sx1262: not started")))
     }
 }
 
@@ -149,36 +153,46 @@ where
     WAIT: Wait,
     DLY: DelayNs,
 {
+    fn set_console_log(&mut self, log_fmt: fn(fmt::Arguments<'_>)) {
+        self.log_fmt = log_fmt;
+        if let Some(started) = &mut self.started {
+            started.log_fmt = log_fmt;
+        }
+    }
+
     async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
+        let log_fmt = self.log_fmt;
         let Some(hardware) = self.hardware.take() else {
-            error!("sx1262: already started");
+            log_fmt(format_args!("sx1262: already started"));
             return Err(());
         };
 
-        match Started::new(hardware, config).await {
+        match Started::new(hardware, config, self.log_fmt).await {
             Ok(started) => {
-                debug!("radio initialized");
+                log_fmt(format_args!("radio initialized"));
                 self.started = Some(started);
                 Ok(())
             }
             Err(error) => {
-                error!("failed to initialize sx1262: {:?}", Debug2Format(&error));
+                log_fmt(format_args!("failed to initialize sx1262: {error:?}"));
                 Err(())
             }
         }
     }
 
     async fn start_receive(&mut self) -> Result<(), ()> {
+        let log_fmt = self.log_fmt;
         self.started()?.start_receive().await.map_err(|error| {
-            error!("sx1262 start receive: {}", Debug2Format(&error));
+            log_fmt(format_args!("sx1262 start receive: {error:?}"));
         })
     }
 
     async fn wait_for_irq(&mut self) -> Result<(), ()> {
+        let log_fmt = self.log_fmt;
         let started = self.started()?;
         started.chip.await_irq().await.map_err(|error| {
             started.listening = false;
-            error!("sx1262 IRQ wait: {}", Debug2Format(&error));
+            log_fmt(format_args!("sx1262 IRQ wait: {error:?}"));
         })
     }
 
@@ -196,44 +210,48 @@ where
     }
 
     async fn channel_status(&mut self, now_ms: u64) -> Result<ChannelStatus, ()> {
+        let log_fmt = self.log_fmt;
         self.started()?
             .channel_status(now_ms)
             .await
             .map_err(|error| {
-                error!("CAD: {}", Debug2Format(&error));
+                log_fmt(format_args!("CAD: {error:?}"));
             })
     }
 
     async fn sample_noise_floor(&mut self) -> Option<i16> {
+        let log_fmt = self.log_fmt;
         self.started()
             .ok()?
             .sample_noise_floor()
             .await
-            .map_err(|error| error!("sx1262 noise floor: {}", Debug2Format(&error)))
+            .map_err(|error| log_fmt(format_args!("sx1262 noise floor: {error:?}")))
             .ok()
             .flatten()
     }
 
     async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
+        let log_fmt = self.log_fmt;
         self.started()?.transmit(payload).await.map_err(|error| {
-            error!("tx: {}", Debug2Format(&error));
+            log_fmt(format_args!("tx: {error:?}"));
         })
     }
 
     async fn shutdown(&mut self) -> Result<(), ()> {
+        let log_fmt = self.log_fmt;
         let started = self.started()?;
         started.listening = false;
         // Cancelling continuous receive leaves the chip in RX. SetSleep is
         // only valid from standby.
         started.chip.set_standby().await.map_err(|error| {
-            error!("sx1262 shutdown standby: {}", Debug2Format(&error));
+            log_fmt(format_args!("sx1262 shutdown standby: {error:?}"));
         })?;
         started
             .chip
             .set_sleep(false, &mut started.delay)
             .await
             .map_err(|error| {
-                error!("error on shutdown sx1262: {}", Debug2Format(&error));
+                log_fmt(format_args!("error on shutdown sx1262: {error:?}"));
             })
     }
 }
@@ -248,6 +266,7 @@ where
     async fn new(
         hardware: Hardware<SPI, CTRL, WAIT, DLY>,
         config: RadioConfig,
+        log_fmt: fn(fmt::Arguments<'_>),
     ) -> Result<Self, RadioError> {
         let Hardware {
             spi,
@@ -295,6 +314,7 @@ where
         chip.set_channel(config.receive_frequency_hz).await?;
 
         Ok(Self {
+            log_fmt,
             chip,
             delay,
             modulation_params,
@@ -331,9 +351,10 @@ where
         buffer: &mut [u8],
         now_ms: u64,
     ) -> Result<Option<ReceivedPacket>, ()> {
+        let log_fmt = self.log_fmt;
         let irq = self.chip.get_irq_state(RX_MODE, None).await;
         self.chip.clear_irq_status().await.map_err(|error| {
-            error!("sx1262 clear IRQ: {}", Debug2Format(&error));
+            log_fmt(format_args!("sx1262 clear IRQ: {error:?}"));
         })?;
         match irq {
             Ok(Some(IrqState::Done)) => self.receiving_until_ms = None,
@@ -354,16 +375,16 @@ where
             }
             Err(error @ (RadioError::CrcError | RadioError::HeaderError)) => {
                 self.receiving_until_ms = None;
-                error!("sx1262 receive error: {:?}", Debug2Format(&error));
+                log_fmt(format_args!("sx1262 receive error: {error:?}"));
                 return Ok(None);
             }
             Err(error) => {
-                error!("sx1262 receive error: {:?}", Debug2Format(&error));
+                log_fmt(format_args!("sx1262 receive error: {error:?}"));
                 return Err(());
             }
         }
         let (len, status) = self.rx_result(buffer).await.map_err(|error| {
-            error!("sx1262 receive result: {}", Debug2Format(&error));
+            log_fmt(format_args!("sx1262 receive result: {error:?}"));
         })?;
         Ok(Some(ReceivedPacket {
             len: len as usize,

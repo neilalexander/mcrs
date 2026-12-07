@@ -811,7 +811,6 @@ dependencies = [
 name = "mcrs-sx1262"
 version = "0.1.0"
 dependencies = [
- "defmt",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "lora-phy",

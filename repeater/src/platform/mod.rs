@@ -22,9 +22,37 @@ pub mod storage;
 pub use radio::{BoardRadio, ChannelStatus, NoRadioFrontend, Radio, RadioFrontend, ReceivedPacket};
 
 use crate::memory::MemoryProfile;
-use core::{convert::Infallible, future::Future, net::SocketAddrV4};
+use alloc::{format, string::String};
+use core::{convert::Infallible, fmt, future::Future, net::SocketAddrV4};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embedded_hal_async::{delay::DelayNs, digital::Wait};
 use embedded_io_async::{ErrorType, Read, Write};
+
+pub(crate) static CONSOLE_LOG: Channel<CriticalSectionRawMutex, String, 8> = Channel::new();
+
+/// Prefix reserved for plain-text diagnostics on the local serial console.
+pub const CONSOLE_LOG_PREFIX: &str = "| ";
+
+pub(crate) fn log_fmt(args: fmt::Arguments<'_>) {
+    // The radio must keep running if the console cannot keep up.
+    if !CONSOLE_LOG.is_full() {
+        for line in format!("{args}").lines() {
+            let line = format!("{CONSOLE_LOG_PREFIX}{line}\r\n");
+            if CONSOLE_LOG.try_send(line).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn console_log_prefixes_each_physical_line() {
+    log_fmt(format_args!("one\ntwo\r\nthree"));
+    for expected in ["| one\r\n", "| two\r\n", "| three\r\n"] {
+        assert_eq!(CONSOLE_LOG.try_receive().unwrap(), expected);
+    }
+    assert!(CONSOLE_LOG.try_receive().is_err());
+}
 
 /// The services the whole board provides. The repeater shares the platform
 /// between its tasks.
