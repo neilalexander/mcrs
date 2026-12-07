@@ -54,6 +54,9 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Heltec WSL3: Untested.
 * Heltec T096: Tested, working. The GNSS receiver is supported: its fix is
   reported by `gps` and used for the position in adverts. The display is not driven.
+  `gps.enabled` defaults to off, since the receiver shares `Vext` with the display;
+  `gps.interval` powers it for one fix per interval (0 keeps it continuous) so a
+  solar site can poll a position a few times a day instead of running it.
 * Seeed Solar P1: Tested, working.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.

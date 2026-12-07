@@ -89,6 +89,8 @@ pub struct GnssDiagnostics {
     pub best_cno: Option<u8>,
     /// Dilution of precision in hundredths: 130 is HDOP 1.30.
     pub hdop_centi: Option<u16>,
+    /// Seconds since the stored fix was captured, when one is still valid.
+    pub seconds_since_fix: Option<u32>,
 }
 
 /// A position from the board's GNSS receiver.

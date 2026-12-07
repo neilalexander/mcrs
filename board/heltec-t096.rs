@@ -14,7 +14,7 @@ use embassy_nrf::{
     spim::{self, Spim},
     uarte::{self, Uarte},
 };
-use embassy_time::{Delay, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_alloc::LlffHeap as Heap;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use mcrs_nrf::{
@@ -148,34 +148,36 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     // The receiver stays unpowered unless it has been enabled: Vext feeds it
     // together with the display, so leaving the flag clear keeps both off.
     let gnss_enabled = context.with_config(|config| config.gnss_enabled()).await;
-    let gnss_uart = if gnss_enabled {
-        // UC6580: VGNSS_Ctrl (P0.06) is active low, GNSS_RST (P1.14) is active
-        // low. The rail comes up first, then the receiver is enabled, and only
-        // then is reset released, which is the order the vendor firmware uses.
-        Output::new(p.P0_26, Level::High, OutputDrive::Standard).persist();
-        Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
-        let mut gnss_reset = Output::new(p.P1_14, Level::Low, OutputDrive::Standard);
-        Timer::after_millis(100).await;
-        gnss_reset.set_high();
-        gnss_reset.persist();
+    let gnss_interval = context
+        .with_config(|config| config.gnss_interval_minutes())
+        .await;
+    let (gnss_uart, gnss_power) = if gnss_enabled {
+        let power = GnssPower::new(
+            Output::new(p.P0_26, Level::Low, OutputDrive::Standard),
+            Output::new(p.P0_06, Level::High, OutputDrive::Standard),
+            Output::new(p.P1_14, Level::Low, OutputDrive::Standard),
+        );
+        // A polled receiver is powered for a fix and then shut down, so the
+        // position has to outlive the gap between polls.
+        let ttl = if gnss_interval == 0 {
+            GNSS_FIX_TTL_SECONDS
+        } else {
+            gnss_interval * 60 + GNSS_POLL_TIMEOUT_SECONDS + 600
+        };
+        context.platform.set_gnss_fix_ttl(ttl);
         // Arm the receiver only now, so nothing can overrun it while the rest of
         // the board is still starting up.
-        Some(Uarte::new(
-            p.UARTE0,
-            p.P0_23,
-            p.P0_25,
-            Irqs,
-            uarte::Config::default(),
-        ))
+        let uart = Uarte::new(p.UARTE0, p.P0_23, p.P0_25, Irqs, uarte::Config::default());
+        (Some(uart), Some(power))
     } else {
         // Drive the shared rail down and hold the receiver disabled rather than
         // leaving the pins floating, which is what they are after reset.
         Output::new(p.P0_26, Level::Low, OutputDrive::Standard).persist();
         Output::new(p.P0_06, Level::High, OutputDrive::Standard).persist();
         Output::new(p.P1_14, Level::Low, OutputDrive::Standard).persist();
-        None
+        (None, None)
     };
-    let gnss = gnss_task(gnss_uart, &context.platform);
+    let gnss = gnss_task(gnss_uart, gnss_power, gnss_interval, &context.platform);
     let sleep_request = repeater
         .run(true, async {
             if let Some(usb) = &mut usb {
@@ -240,29 +242,102 @@ impl RadioFrontend for T096Frontend {
 /// A constellation's count is dropped if it has not reported for this long.
 const GNSS_VIEW_WINDOW_SECONDS: u32 = 60;
 
-async fn gnss_task(uart: Option<Uarte<'static>>, platform: &'static NrfPlatform) {
-    let Some(mut uart) = uart else {
+/// How long a fix stays usable when the receiver runs continuously.
+const GNSS_FIX_TTL_SECONDS: u32 = 300;
+
+/// How long one poll waits for a fix before the receiver is shut down again.
+const GNSS_POLL_TIMEOUT_SECONDS: u32 = 240;
+
+/// The shared rail and the receiver's control pins.
+struct GnssPower {
+    vext: Output<'static>,
+    enable: Output<'static>,
+    reset: Output<'static>,
+}
+
+impl GnssPower {
+    fn new(vext: Output<'static>, enable: Output<'static>, reset: Output<'static>) -> Self {
+        Self {
+            vext,
+            enable,
+            reset,
+        }
+    }
+
+    /// Vext first, then enable, then release reset, which is the vendor order.
+    async fn power_on(&mut self) {
+        self.vext.set_high();
+        self.enable.set_low();
+        self.reset.set_low();
+        Timer::after_millis(100).await;
+        self.reset.set_high();
+    }
+
+    fn power_off(&mut self) {
+        self.vext.set_low();
+        self.enable.set_high();
+        self.reset.set_low();
+    }
+}
+
+async fn gnss_task(
+    uart: Option<Uarte<'static>>,
+    power: Option<GnssPower>,
+    interval_minutes: u32,
+    platform: &'static NrfPlatform,
+) {
+    let (Some(mut uart), Some(mut power)) = (uart, power) else {
         // Disabled: stay parked so the other board tasks keep running.
         loop {
             Timer::after_secs(3_600).await;
         }
     };
+
+    if interval_minutes == 0 {
+        power.power_on().await;
+        read_sentences(&mut uart, platform, None).await;
+        return;
+    }
+
+    // Polled: awake for one fix, then unpowered until the next interval. The
+    // receiver draws tens of milliamps, which a solar repeater cannot spare.
+    loop {
+        power.power_on().await;
+        let deadline = Instant::now() + Duration::from_secs(GNSS_POLL_TIMEOUT_SECONDS.into());
+        read_sentences(&mut uart, platform, Some(deadline)).await;
+        power.power_off();
+        Timer::after_secs(u64::from(interval_minutes) * 60).await;
+    }
+}
+
+/// Reads NMEA until a fix arrives, or until `deadline` passes when polling.
+///
+/// Returns true when a fix was captured. With no deadline it never returns.
+async fn read_sentences(
+    uart: &mut Uarte<'static>,
+    platform: &'static NrfPlatform,
+    deadline: Option<Instant>,
+) -> bool {
     let mut chunk = [0u8; 64];
     let mut line = [0u8; mcrs_nrf::gnss::MAX_SENTENCE_LEN];
     let mut len = 0;
     // Each constellation reports its own satellite count, so they are summed.
     let mut view_by_talker: [([u8; 2], u8, u32); 6] = [(*b"--", 0, 0); 6];
     loop {
+        if let Some(deadline) = deadline
+            && Instant::now() >= deadline
+        {
+            return false;
+        }
         // Sentences arrive in bursts, so read short and don't let a quiet line
         // park the task. A read that times out only costs a partial sentence.
-        let read =
-            embassy_time::with_timeout(embassy_time::Duration::from_secs(2), uart.read(&mut chunk))
-                .await;
+        let read = embassy_time::with_timeout(Duration::from_secs(2), uart.read(&mut chunk)).await;
         if !matches!(read, Ok(Ok(()))) {
             Timer::after_millis(20).await;
             continue;
         }
         platform.note_gnss_bytes(chunk.len() as u32);
+        let mut fixed = false;
         for &byte in &chunk {
             match byte {
                 b'\n' => {
@@ -317,6 +392,7 @@ async fn gnss_task(uart: Option<Uarte<'static>>, platform: &'static NrfPlatform)
                         }
                     }
                     if let Some(fix) = mcrs_nrf::gnss::parse_gga(sentence) {
+                        fixed |= fix.quality > 0;
                         platform.set_gnss_status(Some(GnssStatus {
                             latitude_microdegrees: fix.latitude_microdegrees,
                             longitude_microdegrees: fix.longitude_microdegrees,
@@ -332,6 +408,9 @@ async fn gnss_task(uart: Option<Uarte<'static>>, platform: &'static NrfPlatform)
                 }
                 _ => len = 0,
             }
+        }
+        if fixed && deadline.is_some() {
+            return true;
         }
     }
 }

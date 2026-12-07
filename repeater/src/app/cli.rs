@@ -1107,7 +1107,12 @@ async fn handle_command<P: Platform, S: Storage>(
             // not mistaken for one that is trying to fix.
             match diagnostics.filter(|_| enabled) {
                 Some(diagnostics) => format!(
-                    "{fix}; nmea {}B {} ok {} bad {} gga, view {} cno {} hdop {}, last {}",
+                    "{fix}{}; nmea {}B {} ok {} bad {} gga, view {} cno {} hdop {}, last {}",
+                    match diagnostics.seconds_since_fix {
+                        Some(seconds) if seconds >= 60 => format!(", fix {}m ago", seconds / 60),
+                        Some(seconds) => format!(", fix {seconds}s ago"),
+                        None => String::new(),
+                    },
                     diagnostics.bytes,
                     diagnostics.sentences,
                     diagnostics.bad_checksums,
@@ -1348,6 +1353,18 @@ async fn handle_get_command<P: Platform, S: Storage>(
         "gps.enabled" => {
             context
                 .with_config(|config| format!("> {}", on_off_text(config.gnss_enabled())))
+                .await
+        }
+        "gps.interval" => {
+            context
+                .with_config(|config| {
+                    let minutes = config.gnss_interval_minutes();
+                    if minutes == 0 {
+                        String::from("> 0 (continuous)")
+                    } else {
+                        format!("> {} minutes", minutes)
+                    }
+                })
                 .await
         }
         "loop.detect" => {
@@ -1789,6 +1806,24 @@ async fn handle_set_command<P: Platform, S: Storage>(
         };
     }
 
+    if let Some(value) = config.strip_prefix("gps.interval ").map(str::trim) {
+        let Some(minutes) = crate::app::config::parse_gnss_interval(value) else {
+            return String::from("Error, expected 0 (continuous) or 5 to 10080 minutes");
+        };
+        return match context
+            .update_config(|config| {
+                config.set_gnss_interval_minutes(minutes);
+                Ok(())
+            })
+            .await
+        {
+            Ok(()) => format!(
+                "OK - gps.interval now: {} minutes (takes effect after restart)",
+                minutes
+            ),
+            Err(error) => format!("Error: {}", error),
+        };
+    }
     if let Some(value) = config.strip_prefix("gps.enabled ").map(str::trim) {
         let Some(enabled) = parse_bool(value) else {
             return String::from("Error, expected on or off");

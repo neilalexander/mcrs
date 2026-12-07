@@ -63,6 +63,7 @@ pub struct NrfPlatform {
     wall_clock_offset: Cell<u32>,
     /// The board's GNSS task writes the latest fix here.
     gnss: Cell<Option<(GnssStatus, u32)>>,
+    gnss_fix_ttl: Cell<u32>,
     gnss_trace: Cell<GnssTrace>,
     last_gsv: Cell<([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize)>,
 }
@@ -81,6 +82,7 @@ impl NrfPlatform {
             rng: RefCell::new(rng),
             wall_clock_offset: Cell::new(0),
             gnss: Cell::new(None),
+            gnss_fix_ttl: Cell::new(GNSS_FIX_MAX_AGE_SECONDS),
             gnss_trace: Cell::new(GnssTrace::default()),
             last_gsv: Cell::new(([0u8; mcrs_repeater::platform::GNSS_RAW_LEN], 0)),
         }
@@ -97,6 +99,14 @@ impl NrfPlatform {
         let mut trace = self.gnss_trace.get();
         trace.bytes = trace.bytes.saturating_add(bytes);
         self.gnss_trace.set(trace);
+    }
+
+    /// Sets how long a fix stays usable, in seconds.
+    ///
+    /// Boards that power the receiver only occasionally stretch this past their
+    /// polling interval, so the position survives between polls.
+    pub fn set_gnss_fix_ttl(&self, seconds: u32) {
+        self.gnss_fix_ttl.set(seconds);
     }
 
     /// Keeps the most recent GSV sentence, so its raw fields can be inspected.
@@ -158,7 +168,7 @@ impl Platform for NrfPlatform {
         // A receiver that stops sending must not keep advertising its last
         // position as if it were current.
         let (status, captured_at) = self.gnss.get()?;
-        if uptime_seconds().saturating_sub(captured_at) > GNSS_FIX_MAX_AGE_SECONDS {
+        if uptime_seconds().saturating_sub(captured_at) > self.gnss_fix_ttl.get() {
             return None;
         }
         Some(status)
@@ -177,6 +187,10 @@ impl Platform for NrfPlatform {
             bad_checksums: trace.bad,
             gga_sentences: trace.gga,
             seconds_since_sentence: trace.last_at.map(|at| uptime_seconds().saturating_sub(at)),
+            seconds_since_fix: self
+                .gnss
+                .get()
+                .map(|(_, captured_at)| uptime_seconds().saturating_sub(captured_at)),
             satellites_in_view: trace
                 .visible_at
                 .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_VISIBLE_MAX_AGE_SECONDS)
