@@ -57,6 +57,52 @@ fn console_log_prefixes_each_physical_line() {
     assert!(CONSOLE_LOG.try_receive().is_err());
 }
 
+/// The dimensional level of the receiver's current solution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GnssFixMode {
+    /// Latitude and longitude only; altitude is held or supplied.
+    TwoDimensional,
+    /// Latitude, longitude and altitude.
+    ThreeDimensional,
+}
+
+/// Longest GNSS sentence kept for inspection.
+pub const GNSS_RAW_LEN: usize = 96;
+
+/// Counters describing what the GNSS receiver has actually sent, so a quiet
+/// receiver can be told apart from one that is talking but cannot fix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GnssDiagnostics {
+    pub bytes: u32,
+    pub sentences: u32,
+    pub bad_checksums: u32,
+    pub gga_sentences: u32,
+    /// Seconds since the last valid sentence, or `None` if none has arrived.
+    pub seconds_since_sentence: Option<u32>,
+    /// Satellites the receiver can see, summed across constellations.
+    /// `None` means no GSV has arrived recently.
+    pub satellites_in_view: Option<u8>,
+    /// The dimensional level of the solution, as the receiver reports it.
+    pub fix_mode: Option<GnssFixMode>,
+    /// Strongest carrier-to-noise ratio seen recently, in dB-Hz. Roughly, under
+    /// 25 dB-Hz nothing is usable, over 35 is a healthy signal.
+    pub best_cno: Option<u8>,
+    /// Dilution of precision in hundredths: 130 is HDOP 1.30.
+    pub hdop_centi: Option<u16>,
+    /// Seconds since the stored fix was captured, when one is still valid.
+    pub seconds_since_fix: Option<u32>,
+}
+
+/// A position from the board's GNSS receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GnssStatus {
+    pub latitude_microdegrees: i32,
+    pub longitude_microdegrees: i32,
+    pub satellites: u8,
+    /// NMEA GGA fix quality; 0 means no fix and is never reported.
+    pub quality: u8,
+}
+
 /// The services the whole board provides. The repeater shares the platform
 /// between its tasks.
 pub trait Platform {
@@ -65,6 +111,37 @@ pub trait Platform {
 
     /// The board's model name, as reported by the CLI and MQTT.
     fn model(&self) -> &'static str;
+
+    /// The latest GNSS fix, for boards that have a receiver. Positions from
+    /// here take precedence over the configured identity location in adverts.
+    fn gnss_status(&self) -> Option<GnssStatus> {
+        None
+    }
+
+    /// The most recent GSV sentence, for checking a receiver's field layout.
+    fn gnss_raw_sentence(&self) -> Option<([u8; GNSS_RAW_LEN], usize)> {
+        None
+    }
+
+    /// Asks the board for an immediate GNSS poll lasting `minutes`.
+    ///
+    /// Returns false on boards that cannot do it, so the CLI can say so.
+    fn request_gnss_poll(&self, _minutes: u32) -> bool {
+        false
+    }
+
+    /// What the receiver has sent so far, for diagnosing a missing fix.
+    fn gnss_diagnostics(&self) -> Option<GnssDiagnostics> {
+        None
+    }
+
+    /// The GNSS position in the form adverts carry it, once the receiver has
+    /// a fix.
+    fn gnss_position(&self) -> Option<(i32, i32)> {
+        self.gnss_status()
+            .filter(|fix| fix.quality > 0)
+            .map(|fix| (fix.latitude_microdegrees, fix.longitude_microdegrees))
+    }
 
     /// Sizes the repeater's queues and tables to the board's memory.
     fn memory_profile(&self) -> MemoryProfile;
@@ -113,8 +190,13 @@ pub trait Platform {
     /// Boards without Wi-Fi report no connection.
     fn wifi_status(
         &self,
-    ) -> impl Future<Output = Option<(alloc::string::String, Option<core::net::Ipv4Addr>, Option<i32>)>>
-    {
+    ) -> impl Future<
+        Output = Option<(
+            alloc::string::String,
+            Option<core::net::Ipv4Addr>,
+            Option<i32>,
+        )>,
+    > {
         async { None }
     }
 }

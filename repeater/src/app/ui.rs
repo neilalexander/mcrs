@@ -192,8 +192,9 @@ async fn queue_advert<P: Platform, S: Storage>(
     context: &AppContext<P, S>,
 ) -> bool {
     let now = context.platform.now_seconds();
+    let position = context.platform.gnss_position();
     let packet = context
-        .with_config(|config| super::discovery::zero_hop_advert(config, now))
+        .with_config(|config| super::discovery::zero_hop_advert(config, position, now))
         .await;
 
     let Some(packet) = packet else {

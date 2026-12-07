@@ -7,7 +7,7 @@ use crate::{
         remote::ReplyRoute,
     },
     platform::{
-        OtaStatus, Platform, Storage,
+        GnssFixMode, OtaStatus, Platform, Storage,
         sensors::{CHANNEL_SELF, SensorValue},
     },
 };
@@ -863,6 +863,10 @@ async fn handle_command<P: Platform, S: Storage>(
     }
 
     let mut post_reply = None;
+    if let Some(text) = gps_poll_command(command, context).await {
+        return Some(command_response(request, text));
+    }
+
     let output = match command {
         "" => return None,
         "help" | "?" => help_text(),
@@ -994,8 +998,9 @@ async fn handle_command<P: Platform, S: Storage>(
                 denied_text()
             } else {
                 let now = context.platform.now_seconds();
+                let position = context.platform.gnss_position();
                 let packet = context
-                    .with_config(|config| super::discovery::zero_hop_advert(config, now))
+                    .with_config(|config| super::discovery::zero_hop_advert(config, position, now))
                     .await;
                 enqueue_command_packet(context, packet, "OK - zerohop advert sent").await
             }
@@ -1005,8 +1010,9 @@ async fn handle_command<P: Platform, S: Storage>(
                 denied_text()
             } else {
                 let now = context.platform.now_seconds();
+                let position = context.platform.gnss_position();
                 let packet = context
-                    .with_config(|config| super::discovery::flood_advert(config, now))
+                    .with_config(|config| super::discovery::flood_advert(config, position, now))
                     .await;
                 enqueue_command_packet(context, packet, "OK - Advert sent").await
             }
@@ -1068,6 +1074,77 @@ async fn handle_command<P: Platform, S: Storage>(
         }
         "status" => status_text(context),
         "board" => String::from(context.platform.model()),
+        "gps" => {
+            let diagnostics = context.platform.gnss_diagnostics();
+            let enabled = context.with_config(|config| config.gnss_enabled()).await;
+            let fix = if !enabled {
+                String::from("GPS: disabled (gps.enabled off)")
+            } else {
+                match context.platform.gnss_status() {
+                    Some(fix) if fix.quality > 0 => {
+                        // The receiver's own GSA fix type is authoritative; the
+                        // satellite count is only a fallback for receivers that do
+                        // not send GSA.
+                        let level = match diagnostics.and_then(|diagnostics| diagnostics.fix_mode) {
+                            Some(GnssFixMode::ThreeDimensional) => "3D",
+                            Some(GnssFixMode::TwoDimensional) => "2D",
+                            None if fix.satellites >= 4 => "3D",
+                            None if fix.satellites == 3 => "2D",
+                            None => "",
+                        };
+                        let label = if level.is_empty() {
+                            String::from("GPS: fix")
+                        } else {
+                            format!("GPS: {level} fix")
+                        };
+                        format!(
+                            "{label}, lat={} lon={} sats={}",
+                            format_optional_coordinate(Some(fix.latitude_microdegrees)),
+                            format_optional_coordinate(Some(fix.longitude_microdegrees)),
+                            fix.satellites
+                        )
+                    }
+                    _ => String::from("GPS: no fix"),
+                }
+            };
+            // Say what the receiver has actually sent, so a quiet receiver is
+            // not mistaken for one that is trying to fix.
+            match diagnostics.filter(|_| enabled) {
+                Some(diagnostics) => format!(
+                    "{fix}{}; nmea {}B {} ok {} bad {} gga, view {} cno {} hdop {}, last {}",
+                    match diagnostics.seconds_since_fix {
+                        Some(seconds) if seconds >= 60 => format!(", fix {}m ago", seconds / 60),
+                        Some(seconds) => format!(", fix {seconds}s ago"),
+                        None => String::new(),
+                    },
+                    diagnostics.bytes,
+                    diagnostics.sentences,
+                    diagnostics.bad_checksums,
+                    diagnostics.gga_sentences,
+                    match diagnostics.satellites_in_view {
+                        Some(count) => format!("{count}"),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.best_cno {
+                        Some(cno) => format!("{cno}"),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.hdop_centi {
+                        Some(hdop) => format!("{}.{:02}", hdop / 100, hdop % 100),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.seconds_since_sentence {
+                        Some(seconds) => format!("{seconds}s ago"),
+                        None => String::from("never"),
+                    }
+                ),
+                None => fix,
+            }
+        }
+        "gps.raw" => match context.platform.gnss_raw_sentence() {
+            Some((buffer, len)) => String::from_utf8_lossy(&buffer[..len]).into_owned(),
+            None => String::from("GPS: no GSV sentence received"),
+        },
         "ver" | "version" => String::from(FIRMWARE_VERSION),
         _ => String::from("CLI: unknown command; use help"),
     };
@@ -1075,6 +1152,46 @@ async fn handle_command<P: Platform, S: Storage>(
     let mut response = command_response(request, output);
     response.post_reply = post_reply;
     Some(response)
+}
+
+/// Handles `gps poll <minutes>`, which powers the receiver now rather than at
+/// the next scheduled interval.
+async fn gps_poll_command<P: Platform, S: Storage>(
+    command: &str,
+    context: &AppContext<P, S>,
+) -> Option<String> {
+    let value = command.strip_prefix("gps poll ").map(str::trim)?;
+    let Some(minutes) = value
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| (1..=1_440).contains(minutes))
+    else {
+        return Some(String::from("Error, expected 1 to 1440 minutes"));
+    };
+    if !context.with_config(|config| config.gnss_enabled()).await {
+        return Some(String::from("Error - gps.enabled is off"));
+    }
+    let interval = context
+        .with_config(|config| config.gnss_interval_hours())
+        .await;
+    if interval == 0 {
+        return Some(String::from(
+            "OK - receiver is already running continuously",
+        ));
+    }
+    if let Some(age) = context
+        .platform
+        .gnss_diagnostics()
+        .and_then(|diagnostics| diagnostics.seconds_since_fix)
+        && age <= 900
+    {
+        return Some(format!("OK - already have a fix from {age}s ago"));
+    }
+    Some(if context.platform.request_gnss_poll(minutes) {
+        format!("OK - polling for a fix for up to {minutes} minutes")
+    } else {
+        String::from("Error - this board cannot poll on demand")
+    })
 }
 
 fn command_response(request: CliRequest, text: String) -> CliResponse {
@@ -1275,6 +1392,25 @@ async fn handle_get_command<P: Platform, S: Storage>(
         "multi.acks" => {
             context
                 .with_config(|config| format!("> {}", u8::from(config.multi_acks())))
+                .await
+        }
+        "gps.enabled" => {
+            context
+                .with_config(|config| format!("> {}", on_off_text(config.gnss_enabled())))
+                .await
+        }
+        "gps.interval" => {
+            context
+                .with_config(|config| {
+                    let hours = config.gnss_interval_hours();
+                    if hours == 0 {
+                        String::from("> 0 (continuous)")
+                    } else if hours == 1 {
+                        String::from("> 1 hour")
+                    } else {
+                        format!("> {hours} hours")
+                    }
+                })
                 .await
         }
         "loop.detect" => {
@@ -1716,6 +1852,44 @@ async fn handle_set_command<P: Platform, S: Storage>(
         };
     }
 
+    if let Some(value) = config.strip_prefix("gps.interval ").map(str::trim) {
+        let Some(hours) = crate::app::config::parse_gnss_interval_hours(value) else {
+            return String::from("Error, expected 0 (continuous) or 1 to 168 hours");
+        };
+        return match context
+            .update_config(|config| {
+                config.set_gnss_interval_hours(hours);
+                Ok(())
+            })
+            .await
+        {
+            Ok(()) => format!(
+                "OK - gps.interval now: {} {} (takes effect after restart)",
+                hours,
+                if hours == 1 { "hour" } else { "hours" }
+            ),
+            Err(error) => format!("Error: {}", error),
+        };
+    }
+    if let Some(value) = config.strip_prefix("gps.enabled ").map(str::trim) {
+        let Some(enabled) = parse_bool(value) else {
+            return String::from("Error, expected on or off");
+        };
+        return match context
+            .update_config(|config| {
+                config.set_gnss_enabled(enabled);
+                Ok(())
+            })
+            .await
+        {
+            // The receiver is powered at start-up, so this needs a restart.
+            Ok(()) => format!(
+                "OK - gps.enabled now: {} (takes effect after restart)",
+                on_off_text(enabled)
+            ),
+            Err(error) => format!("Error: {}", error),
+        };
+    }
     if let Some(value) = config.strip_prefix("multi.acks ").map(str::trim) {
         let enabled = match value {
             "0" => false,

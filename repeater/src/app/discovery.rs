@@ -11,12 +11,20 @@ use mcrs_protocol::{
 
 pub const DISCOVER_NEIGHBOURS_TTL_MS: u64 = 60_000;
 
-pub fn zero_hop_advert(config: &AppConfig, timestamp: u32) -> Option<Vec<u8>> {
-    advert(config, RouteType::Direct, timestamp)
+pub fn zero_hop_advert(
+    config: &AppConfig,
+    position: Option<(i32, i32)>,
+    timestamp: u32,
+) -> Option<Vec<u8>> {
+    advert(config, position, RouteType::Direct, timestamp)
 }
 
-pub fn flood_advert(config: &AppConfig, timestamp: u32) -> Option<Vec<u8>> {
-    let mut packet = advert_packet(config, RouteType::Flood, timestamp)?;
+pub fn flood_advert(
+    config: &AppConfig,
+    position: Option<(i32, i32)>,
+    timestamp: u32,
+) -> Option<Vec<u8>> {
+    let mut packet = advert_packet(config, position, RouteType::Flood, timestamp)?;
     let default_region = config
         .regions()
         .default_region()
@@ -35,18 +43,31 @@ pub fn flood_advert(config: &AppConfig, timestamp: u32) -> Option<Vec<u8>> {
     packet.encode().ok()
 }
 
-fn advert(config: &AppConfig, route_type: RouteType, timestamp: u32) -> Option<Vec<u8>> {
-    advert_packet(config, route_type, timestamp)?.encode().ok()
+fn advert(
+    config: &AppConfig,
+    position: Option<(i32, i32)>,
+    route_type: RouteType,
+    timestamp: u32,
+) -> Option<Vec<u8>> {
+    advert_packet(config, position, route_type, timestamp)?
+        .encode()
+        .ok()
 }
 
-fn advert_packet(config: &AppConfig, route_type: RouteType, timestamp: u32) -> Option<Packet> {
+fn advert_packet(
+    config: &AppConfig,
+    position: Option<(i32, i32)>,
+    route_type: RouteType,
+    timestamp: u32,
+) -> Option<Packet> {
     info!(
         "Advert: sending {} name={}",
         route_type_name(route_type),
         config.node_name()
     );
 
-    let location = config.location();
+    // A live GNSS fix wins over the configured identity location.
+    let location = position.or_else(|| config.location());
     let app_data = AdvertAppData {
         node_type: AdvertNodeType::Repeater,
         location,
