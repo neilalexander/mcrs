@@ -168,6 +168,11 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
             uarte::Config::default(),
         ))
     } else {
+        // Drive the shared rail down and hold the receiver disabled rather than
+        // leaving the pins floating, which is what they are after reset.
+        Output::new(p.P0_26, Level::Low, OutputDrive::Standard).persist();
+        Output::new(p.P0_06, Level::High, OutputDrive::Standard).persist();
+        Output::new(p.P1_14, Level::Low, OutputDrive::Standard).persist();
         None
     };
     let gnss = gnss_task(gnss_uart, &context.platform);
