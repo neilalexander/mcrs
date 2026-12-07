@@ -12,3 +12,6 @@ embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 
 lora-phy = { git = "https://github.com/lora-rs/lora-rs", rev = "15332dab3b4dd39d809990b712cf3ce1f73b14a9" }
+
+[dev-dependencies]
+defmt = { version = "1.2.0", features = ["unstable-test"] }

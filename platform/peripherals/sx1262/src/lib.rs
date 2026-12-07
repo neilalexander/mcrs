@@ -2,34 +2,40 @@
 #![no_std]
 
 mod metrics;
+#[cfg(test)]
+mod tests;
 
 use crate::metrics::PacketMetrics;
 use defmt::{Debug2Format, debug, error};
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::{delay::DelayNs, digital::Wait, spi::SpiDevice};
 use lora_phy::{
-    LoRa, RxMode,
+    RxMode,
     iv::GenericSx126xInterfaceVariant,
     mod_params::{
-        Bandwidth, CodingRate, ModulationParams, PacketParams, RadioError, SpreadingFactor,
+        Bandwidth, CodingRate, ModulationParams, PacketParams, RadioError, RadioMode,
+        SpreadingFactor,
     },
-    mod_traits::IrqState,
+    mod_traits::{IrqState, RadioKind},
     sx126x::{self, Config, Sx126x},
 };
 use mcrs_repeater::{
     app::config::{self, RadioConfig},
-    platform::{Radio, ReceivedPacket},
+    platform::{ChannelStatus, Radio, ReceivedPacket},
 };
 
 pub use lora_phy::sx126x::TcxoCtrlVoltage;
 
 // MeshCore's packet format, see [`Radio`].
-const ENABLE_PUBLIC_NETWORK: bool = false;
+// The sync word selected by lora-phy's private-network mode for the SX1262.
+const MESHCORE_SYNC_WORD: u16 = 0x1424;
 const IMPLICIT_HEADER: bool = false;
 const CRC_ON: bool = true;
 const IQ_INVERTED: bool = false;
 /// The longest LoRa payload.
 const MAX_PAYLOAD_LEN: u8 = 255;
+const RX_MODE: RadioMode = RadioMode::Receive(RxMode::Continuous);
+const CAD_MODE: RadioMode = RadioMode::ChannelActivityDetection;
 
 /// How the board wires the SX1262.
 pub struct BoardConfig {
@@ -88,13 +94,15 @@ where
     WAIT: Wait,
     DLY: DelayNs,
 {
-    lora: LoRa<Chip<SPI, CTRL, WAIT>, DLY>,
+    chip: Chip<SPI, CTRL, WAIT>,
+    delay: DLY,
     modulation_params: ModulationParams,
     rx_packet_params: PacketParams,
-    tx_packet_params: PacketParams,
     transmit_power_dbm: i32,
     listening: bool,
-    receiving: bool,
+    receiving_until_ms: Option<u64>,
+    receive_timeout_ms: u32,
+    cad_duration_us: u32,
 }
 
 impl<SPI, CTRL, WAIT, DLY> Sx1262<SPI, CTRL, WAIT, DLY>
@@ -161,28 +169,39 @@ where
     }
 
     async fn start_receive(&mut self) -> Result<(), ()> {
-        self.started()?.start_receive().await
+        self.started()?.start_receive().await.map_err(|error| {
+            error!("sx1262 start receive: {}", Debug2Format(&error));
+        })
     }
 
     async fn wait_for_irq(&mut self) -> Result<(), ()> {
         let started = self.started()?;
-        started.lora.wait_for_irq().await.map_err(|error| {
+        started.chip.await_irq().await.map_err(|error| {
             started.listening = false;
             error!("sx1262 IRQ wait: {}", Debug2Format(&error));
         })
     }
 
-    async fn read_received(&mut self, buffer: &mut [u8]) -> Result<Option<ReceivedPacket>, ()> {
+    async fn read_received(
+        &mut self,
+        buffer: &mut [u8],
+        now_ms: u64,
+    ) -> Result<Option<ReceivedPacket>, ()> {
         let started = self.started()?;
-        let result = started.read_received(buffer).await;
+        let result = started.read_received(buffer, now_ms).await;
         if result.is_err() {
             started.listening = false;
         }
         result
     }
 
-    async fn channel_is_busy(&mut self) -> Result<bool, ()> {
-        self.started()?.channel_is_busy().await
+    async fn channel_status(&mut self, now_ms: u64) -> Result<ChannelStatus, ()> {
+        self.started()?
+            .channel_status(now_ms)
+            .await
+            .map_err(|error| {
+                error!("CAD: {}", Debug2Format(&error));
+            })
     }
 
     async fn sample_noise_floor(&mut self) -> Option<i16> {
@@ -196,20 +215,26 @@ where
     }
 
     async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
-        self.started()?.transmit(payload).await
+        self.started()?.transmit(payload).await.map_err(|error| {
+            error!("tx: {}", Debug2Format(&error));
+        })
     }
 
     async fn shutdown(&mut self) -> Result<(), ()> {
         let started = self.started()?;
         started.listening = false;
         // Cancelling continuous receive leaves the chip in RX. SetSleep is
-        // only valid from standby; lora-phy's sleep() does not enter it for us.
-        started.lora.enter_standby().await.map_err(|error| {
+        // only valid from standby.
+        started.chip.set_standby().await.map_err(|error| {
             error!("sx1262 shutdown standby: {}", Debug2Format(&error));
         })?;
-        started.lora.sleep(false).await.map_err(|error| {
-            error!("error on shutdown sx1262: {}", Debug2Format(&error));
-        })
+        started
+            .chip
+            .set_sleep(false, &mut started.delay)
+            .await
+            .map_err(|error| {
+                error!("error on shutdown sx1262: {}", Debug2Format(&error));
+            })
     }
 }
 
@@ -229,13 +254,13 @@ where
             reset,
             dio1,
             busy,
-            delay,
+            mut delay,
             board,
             rx_enable,
         } = hardware;
 
         let interface = GenericSx126xInterfaceVariant::new(reset, dio1, busy, rx_enable, None)?;
-        let chip = Sx126x::new(
+        let mut chip = Sx126x::new(
             spi,
             interface,
             Config {
@@ -245,15 +270,19 @@ where
                 rx_boost: config.rx_boost,
             },
         );
-        let mut lora = LoRa::new(chip, ENABLE_PUBLIC_NETWORK, delay).await?;
+        chip.reset(&mut delay).await?;
+        chip.ensure_ready(RadioMode::Sleep).await?;
+        chip.set_standby().await?;
+        chip.init_lora(MESHCORE_SYNC_WORD).await?;
+        chip.set_tx_power_and_ramp_time(0, None, false).await?;
 
-        let modulation_params = lora.create_modulation_params(
+        let modulation_params = chip.create_modulation_params(
             spreading_factor(config.spreading_factor),
             bandwidth(config.bandwidth),
             coding_rate(config.coding_rate),
             config.receive_frequency_hz,
         )?;
-        let rx_packet_params = lora.create_rx_packet_params(
+        let rx_packet_params = chip.create_packet_params(
             RadioConfig::PREAMBLE_LENGTH,
             IMPLICIT_HEADER,
             MAX_PAYLOAD_LEN,
@@ -261,63 +290,70 @@ where
             IQ_INVERTED,
             &modulation_params,
         )?;
-        let tx_packet_params = lora.create_tx_packet_params(
-            RadioConfig::PREAMBLE_LENGTH,
-            IMPLICIT_HEADER,
-            CRC_ON,
-            IQ_INVERTED,
-            &modulation_params,
-        )?;
+        chip.calibrate_image(config.receive_frequency_hz).await?;
+        chip.set_modulation_params(&modulation_params).await?;
+        chip.set_channel(config.receive_frequency_hz).await?;
 
         Ok(Self {
-            lora,
+            chip,
+            delay,
             modulation_params,
             rx_packet_params,
-            tx_packet_params,
             transmit_power_dbm: config.transmit_power_dbm,
             listening: false,
-            receiving: false,
+            receiving_until_ms: None,
+            receive_timeout_ms: config.packet_airtime_ms(usize::from(MAX_PAYLOAD_LEN))
+                + u32::from(RadioConfig::PREAMBLE_LENGTH) * config.symbol_time_ms(),
+            // The pinned SX1262 driver scans eight symbols. Allow another
+            // symbol for processing and 2 ms for radio startup.
+            cad_duration_us: (9_000_000u64 << config.spreading_factor.factor())
+                .div_ceil(u64::from(config.bandwidth.hz())) as u32
+                + 2_000,
         })
     }
 
-    async fn start_receive(&mut self) -> Result<(), ()> {
+    async fn start_receive(&mut self) -> Result<(), RadioError> {
         if self.listening {
             return Ok(());
         }
-        self.lora
-            .prepare_for_rx(
-                RxMode::Continuous,
-                &self.modulation_params,
-                &self.rx_packet_params,
-            )
-            .await
-            .map_err(|error| {
-                error!("prepare: {}", Debug2Format(&error));
-            })?;
-
-        self.lora.start_rx().await.map_err(|error| {
-            error!("sx1262 start receive: {}", Debug2Format(&error));
-        })?;
+        self.chip.set_standby().await?;
+        self.chip.set_packet_params(&self.rx_packet_params).await?;
+        self.chip.clear_irq_status().await?;
+        self.chip.set_irq_params(Some(RX_MODE)).await?;
+        self.chip.do_rx(RxMode::Continuous).await?;
         self.listening = true;
-        self.receiving = false;
+        self.receiving_until_ms = None;
         Ok(())
     }
 
-    async fn read_received(&mut self, buffer: &mut [u8]) -> Result<Option<ReceivedPacket>, ()> {
-        let irq = self.lora.get_irq_state().await;
-        self.lora.clear_irq_status().await.map_err(|error| {
+    async fn read_received(
+        &mut self,
+        buffer: &mut [u8],
+        now_ms: u64,
+    ) -> Result<Option<ReceivedPacket>, ()> {
+        let irq = self.chip.get_irq_state(RX_MODE, None).await;
+        self.chip.clear_irq_status().await.map_err(|error| {
             error!("sx1262 clear IRQ: {}", Debug2Format(&error));
         })?;
         match irq {
-            Ok(Some(IrqState::Done)) => self.receiving = false,
+            Ok(Some(IrqState::Done)) => self.receiving_until_ms = None,
             Ok(Some(IrqState::PreambleReceived)) => {
                 // Remember the preamble after clearing its IRQ.
-                self.receiving = true;
+                let deadline = now_ms.saturating_add(u64::from(self.receive_timeout_ms));
+                self.receiving_until_ms = Some(deadline);
                 return Ok(None);
             }
-            Ok(_) => return Ok(None),
+            Ok(None) => {
+                if self
+                    .receiving_until_ms
+                    .is_some_and(|until_ms| until_ms <= now_ms)
+                {
+                    self.receiving_until_ms = None;
+                }
+                return Ok(None);
+            }
             Err(error @ (RadioError::CrcError | RadioError::HeaderError)) => {
-                self.receiving = false;
+                self.receiving_until_ms = None;
                 error!("sx1262 receive error: {:?}", Debug2Format(&error));
                 return Ok(None);
             }
@@ -326,14 +362,9 @@ where
                 return Err(());
             }
         }
-        let (len, status) = self
-            .lora
-            .get_rx_result(&self.rx_packet_params, buffer)
-            .await
-            .map_err(|error| {
-                error!("sx1262 receive result: {}", Debug2Format(&error));
-            })?;
-        let status = PacketMetrics::from(status);
+        let (len, status) = self.rx_result(buffer).await.map_err(|error| {
+            error!("sx1262 receive result: {}", Debug2Format(&error));
+        })?;
         Ok(Some(ReceivedPacket {
             len: len as usize,
             rssi: status.rssi_dbm,
@@ -341,52 +372,129 @@ where
         }))
     }
 
+    async fn rx_result(&mut self, buffer: &mut [u8]) -> Result<(u8, PacketMetrics), RadioError> {
+        let len = self
+            .chip
+            .get_rx_payload(&self.rx_packet_params, buffer)
+            .await?;
+        let status = self.chip.get_rx_packet_status().await?;
+        Ok((len, status.into()))
+    }
+
     async fn sample_noise_floor(&mut self) -> Result<Option<i16>, RadioError> {
-        if !self.listening || self.receiving {
+        if !self.listening || self.receiving_until_ms.is_some() {
             return Ok(None);
         }
         // Reject packets arriving during the read; leave IRQs intact.
-        if self.lora.get_irq_state().await?.is_some() {
+        if self.chip.get_irq_state(RX_MODE, None).await?.is_some() {
             return Ok(None);
         }
-        let rssi = self.lora.get_rssi().await?;
-        Ok(self.lora.get_irq_state().await?.is_none().then_some(rssi))
+        let rssi = self.chip.get_rssi().await?;
+        Ok(self
+            .chip
+            .get_irq_state(RX_MODE, None)
+            .await?
+            .is_none()
+            .then_some(rssi))
     }
 
-    async fn channel_is_busy(&mut self) -> Result<bool, ()> {
-        self.listening = false;
-        self.lora
-            .prepare_for_cad(&self.modulation_params)
-            .await
-            .map_err(|error| {
-                error!("CAD prepare: {}", Debug2Format(&error));
-            })?;
+    async fn channel_status(&mut self, now_ms: u64) -> Result<ChannelStatus, RadioError> {
+        if self.listening {
+            match self.chip.get_irq_state(RX_MODE, None).await {
+                Ok(Some(_))
+                | Err(
+                    RadioError::CrcError | RadioError::HeaderError | RadioError::ReceiveTimeout,
+                ) => {
+                    return Ok(ChannelStatus::Receiving { until_ms: now_ms });
+                }
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+            if let Some(until_ms) = self
+                .receiving_until_ms
+                .filter(|&until_ms| until_ms > now_ms)
+            {
+                return Ok(ChannelStatus::Receiving { until_ms });
+            }
+        }
 
-        self.lora
-            .cad(&self.modulation_params)
-            .await
-            .map_err(|error| {
-                error!("CAD: {}", Debug2Format(&error));
-            })
-    }
+        let was_listening = core::mem::replace(&mut self.listening, false);
+        self.receiving_until_ms = None;
+        self.chip.set_standby().await?;
+        // A packet can finish between the last IRQ check and SetStandby.
+        if was_listening {
+            match self.chip.get_irq_state(RX_MODE, None).await {
+                Ok(Some(IrqState::Done)) => {
+                    return Ok(ChannelStatus::Receiving { until_ms: now_ms });
+                }
+                Ok(_)
+                | Err(
+                    RadioError::CrcError | RadioError::HeaderError | RadioError::ReceiveTimeout,
+                ) => {}
+                Err(error) => return Err(error),
+            }
+        }
 
-    async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
-        self.listening = false;
-        self.lora
-            .prepare_for_tx(
-                &self.modulation_params,
-                &mut self.tx_packet_params,
-                self.transmit_power_dbm,
-                payload,
-            )
-            .await
-            .map_err(|error| {
-                error!("tx-prepare: {}", Debug2Format(&error));
-            })?;
-
-        self.lora.tx().await.map_err(|error| {
-            error!("tx: {}", Debug2Format(&error));
+        self.chip.clear_irq_status().await?;
+        self.chip.set_irq_params(Some(CAD_MODE)).await?;
+        let result = self.run_cad().await;
+        // Restore standby and clear the CAD flags even if there was no result.
+        self.chip.set_standby().await?;
+        self.chip.clear_irq_status().await?;
+        Ok(if result? {
+            ChannelStatus::Busy
+        } else {
+            ChannelStatus::Clear
         })
+    }
+
+    async fn run_cad(&mut self) -> Result<bool, RadioError> {
+        self.chip.do_cad(&self.modulation_params).await?;
+        // Read the latched result after the scan window, independently of DIO1.
+        self.delay.delay_us(self.cad_duration_us).await;
+        let mut busy = false;
+        match self.chip.get_irq_state(CAD_MODE, Some(&mut busy)).await? {
+            Some(IrqState::Done) => Ok(busy),
+            _ => Err(RadioError::Irq),
+        }
+    }
+
+    async fn transmit(&mut self, payload: &[u8]) -> Result<(), RadioError> {
+        if core::mem::replace(&mut self.listening, false) {
+            self.chip.set_standby().await?;
+        }
+        self.chip
+            .set_tx_power_and_ramp_time(
+                self.transmit_power_dbm,
+                Some(&self.modulation_params),
+                true,
+            )
+            .await?;
+        let packet_params = PacketParams {
+            payload_length: u8::try_from(payload.len())
+                .map_err(|_| RadioError::PayloadSizeUnexpected(payload.len()))?,
+            ..self.rx_packet_params
+        };
+        self.chip.set_packet_params(&packet_params).await?;
+        self.chip.set_payload(payload).await?;
+        self.chip.clear_irq_status().await?;
+        self.chip.set_irq_params(Some(RadioMode::Transmit)).await?;
+        self.chip.do_tx().await?;
+        loop {
+            self.chip.await_irq().await?;
+            match self
+                .chip
+                .process_irq_event(RadioMode::Transmit, None, true)
+                .await
+            {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {}
+                Err(error) => {
+                    self.chip.set_standby().await?;
+                    return Err(error);
+                }
+            }
+        }
     }
 }
 

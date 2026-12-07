@@ -19,7 +19,7 @@ mod radio;
 pub mod sensors;
 pub mod storage;
 
-pub use radio::{BoardRadio, NoRadioFrontend, Radio, RadioFrontend, ReceivedPacket};
+pub use radio::{BoardRadio, ChannelStatus, NoRadioFrontend, Radio, RadioFrontend, ReceivedPacket};
 
 use crate::memory::MemoryProfile;
 use core::{convert::Infallible, future::Future, net::SocketAddrV4};

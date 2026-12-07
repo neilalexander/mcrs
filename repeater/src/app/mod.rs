@@ -28,6 +28,7 @@ use core::{
     task::Poll,
 };
 use defmt::{debug, error, info, warn};
+use embassy_futures::select::{Either, select};
 use embassy_sync::{
     blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex},
     channel::Channel,
@@ -42,7 +43,7 @@ use mcrs_protocol::{
 
 #[cfg(feature = "mqtt")]
 use crate::app::mqtt::MqttContext;
-use crate::platform::{Platform, Storage};
+use crate::platform::{ChannelStatus, Platform, Storage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopDetection {
@@ -1039,18 +1040,34 @@ where
     loop {
         // Use the settings passed to Radio::start, even if saved settings
         // change before the next reboot.
-        transmit_eligible_outbound(radio, context, radio_config, &mut airtime_budget).await;
-
-        let received = match wait_for_irq_or_eligible_outbound(
-            radio,
-            context,
-            radio_config,
-            delay,
-            &mut airtime_budget,
-            noise_floor.next_sample_at_ms(),
-        )
-        .await
+        let wait = if let Some(until_ms) =
+            transmit_eligible_outbound(radio, context, radio_config, &mut airtime_budget).await
         {
+            // Leave the radio in RX. Other eligible packets must also wait
+            // until the current reception ends or its deadline expires.
+            let wait_ms = until_ms
+                .saturating_sub(context.platform.now_millis())
+                .min(u64::from(u32::MAX)) as u32;
+            if wait_ms == 0 {
+                RadioWait::Irq(Ok(()))
+            } else {
+                match select(radio.wait_for_irq(), delay.delay_ms(wait_ms)).await {
+                    Either::First(result) => RadioWait::Irq(result),
+                    Either::Second(()) => RadioWait::OutboundDue,
+                }
+            }
+        } else {
+            wait_for_irq_or_eligible_outbound(
+                radio,
+                context,
+                radio_config,
+                delay,
+                &mut airtime_budget,
+                noise_floor.next_sample_at_ms(),
+            )
+            .await
+        };
+        let received = match wait {
             RadioWait::OutboundDue => continue,
             RadioWait::OutboundChanged => continue,
             RadioWait::NoiseFloorDue => {
@@ -1062,7 +1079,11 @@ where
                     .set(noise_floor.complete(context.platform.now_millis(), sample));
                 continue;
             }
-            RadioWait::Irq(Ok(())) => radio.read_received(&mut receive_buffer).await,
+            RadioWait::Irq(Ok(())) => {
+                radio
+                    .read_received(&mut receive_buffer, context.platform.now_millis())
+                    .await
+            }
             RadioWait::Irq(Err(())) => Err(()),
         };
         match received {
@@ -1171,30 +1192,30 @@ async fn handle_rx_event<P: Platform, S: Storage>(context: &AppContext<P, S>, ev
     }
 }
 
+// Returns the RX deadline when an active reception blocks transmission.
 async fn transmit_eligible_outbound<P: Platform, S: Storage, R>(
     radio: &mut R,
     context: &AppContext<P, S>,
     radio_config: config::RadioConfig,
     airtime_budget: &mut AirtimeBudget,
-) where
+) -> Option<u64>
+where
     R: crate::platform::Radio,
 {
     let (duty_cycle_percent, repeat_enabled) = context
         .with_config(|config| (config.duty_cycle_percent(), config.repeat_enabled()))
         .await;
     let now_ms = context.platform.now_millis();
-    let Some(next) = context.outbound.next() else {
-        return;
-    };
+    let next = context.outbound.next()?;
     if next.is_forward && !repeat_enabled {
         if let Some(queued) = context.outbound.take_first() {
             context.finish_forward(queued.dedup_signature, false);
             context.outbound.complete_current();
         }
-        return;
+        return None;
     }
     if next.eligible_at_ms > now_ms {
-        return;
+        return None;
     }
     let required_ms = if duty_cycle_percent >= 100 {
         0
@@ -1202,15 +1223,18 @@ async fn transmit_eligible_outbound<P: Platform, S: Storage, R>(
         radio_config.packet_airtime_ms(next.packet_len)
     };
     if airtime_budget.ready_at_ms(now_ms, required_ms, duty_cycle_percent) > now_ms {
-        return;
+        return None;
     }
-    let Some(mut queued) = context.outbound.take_first() else {
-        return;
-    };
+    let mut queued = context.outbound.take_first()?;
     let region = context.outbound_region_label(&queued.packet).await;
-    let transmit_result = match radio.channel_is_busy().await {
-        Ok(false) => radio.transmit(&queued.packet).await,
-        Ok(true) if queued.cad_attempts + 1 < CAD_MAX_ATTEMPTS => {
+    let transmit_result = match radio.channel_status(context.platform.now_millis()).await {
+        Ok(ChannelStatus::Clear) => radio.transmit(&queued.packet).await,
+        Ok(ChannelStatus::Receiving { until_ms }) => {
+            let eligible_at_ms = queued.eligible_at_ms;
+            context.outbound.defer_current(queued, eligible_at_ms);
+            return Some(until_ms);
+        }
+        Ok(ChannelStatus::Busy) if queued.cad_attempts + 1 < CAD_MAX_ATTEMPTS => {
             let delay_ms = cad_busy_backoff_ms(&queued.packet, radio_config, queued.cad_attempts);
             queued.cad_attempts += 1;
             context.outbound.defer_current(
@@ -1221,9 +1245,9 @@ async fn transmit_eligible_outbound<P: Platform, S: Storage, R>(
                     .saturating_add(u64::from(delay_ms)),
             );
             // The radio loop restarts RX and waits on both IRQs and the deadline.
-            return;
+            return None;
         }
-        Ok(true) => {
+        Ok(ChannelStatus::Busy) => {
             error!("CAD: channel stayed busy, dropping transmit");
             Err(())
         }
@@ -1253,7 +1277,7 @@ async fn transmit_eligible_outbound<P: Platform, S: Storage, R>(
                 OUTBOUND_MAX_ATTEMPTS
             );
         }
-        return;
+        return None;
     }
     context.finish_forward(queued.dedup_signature, true);
     context.outbound.complete_current();
@@ -1310,6 +1334,7 @@ async fn transmit_eligible_outbound<P: Platform, S: Storage, R>(
     if let Some(action) = queued.post_tx_action {
         action.execute(context);
     }
+    None
 }
 
 async fn wait_for_irq_or_eligible_outbound<P: Platform, S: Storage, R, D>(

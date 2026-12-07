@@ -12,6 +12,16 @@ pub struct ReceivedPacket {
     pub snr_quarters: i16,
 }
 
+/// The outcome of checking the channel before transmission.
+pub enum ChannelStatus {
+    Clear,
+    Busy,
+    /// Service RX by this deadline. The current time means an IRQ is pending.
+    Receiving {
+        until_ms: u64,
+    },
+}
+
 /// A LoRa radio, which the repeater starts once it has loaded the radio
 /// settings. Whatever the settings, packets have MeshCore's format: an
 /// explicit header, a CRC, standard IQ, the private sync word and a preamble of
@@ -29,10 +39,11 @@ pub trait Radio {
     fn read_received(
         &mut self,
         buffer: &mut [u8],
+        now_ms: u64,
     ) -> impl Future<Output = Result<Option<ReceivedPacket>, ()>>;
 
-    /// Runs channel activity detection.
-    fn channel_is_busy(&mut self) -> impl Future<Output = Result<bool, ()>>;
+    /// Checks for active reception before running channel activity detection.
+    fn channel_status(&mut self, now_ms: u64) -> impl Future<Output = Result<ChannelStatus, ()>>;
 
     /// Instantaneous idle-channel RSSI in dBm while receiving. Returns `None`
     /// if a packet is in progress or the measurement fails. Must leave
@@ -92,13 +103,17 @@ impl<R: Radio, F: RadioFrontend> Radio for BoardRadio<R, F> {
         self.radio.wait_for_irq().await
     }
 
-    async fn read_received(&mut self, buffer: &mut [u8]) -> Result<Option<ReceivedPacket>, ()> {
-        self.radio.read_received(buffer).await
+    async fn read_received(
+        &mut self,
+        buffer: &mut [u8],
+        now_ms: u64,
+    ) -> Result<Option<ReceivedPacket>, ()> {
+        self.radio.read_received(buffer, now_ms).await
     }
 
-    async fn channel_is_busy(&mut self) -> Result<bool, ()> {
+    async fn channel_status(&mut self, now_ms: u64) -> Result<ChannelStatus, ()> {
         self.frontend.set_rx_mode();
-        self.radio.channel_is_busy().await
+        self.radio.channel_status(now_ms).await
     }
 
     async fn sample_noise_floor(&mut self) -> Option<i16> {
