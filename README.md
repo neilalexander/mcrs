@@ -56,6 +56,9 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Seeed Solar P1: Tested, working.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.
+* Heltec Mesh Node T096: Untested. The SX1262 sits behind a KCT8103L front end, so
+  configured transmit power is antenna-referenced. The colour TFT and the UC6580 GNSS
+  are not driven.
 
 ### Building
 

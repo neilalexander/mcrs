@@ -141,6 +141,10 @@ jobs:
             name: XIAO nRF52840
             binary: mcrs-xiao-nrf52840
             uf2_base: "0x27000"
+          - id: heltec-t096
+            name: Heltec T096
+            binary: mcrs-heltec-t096
+            uf2_base: "0x26000"
 
     steps:
       - name: Check out repository
