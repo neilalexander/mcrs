@@ -148,8 +148,8 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     // The receiver stays unpowered unless it has been enabled: Vext feeds it
     // together with the display, so leaving the flag clear keeps both off.
     let gnss_enabled = context.with_config(|config| config.gnss_enabled()).await;
-    let gnss_interval = context
-        .with_config(|config| config.gnss_interval_minutes())
+    let gnss_interval_hours = context
+        .with_config(|config| config.gnss_interval_hours())
         .await;
     let (gnss_uart, gnss_power) = if gnss_enabled {
         let power = GnssPower::new(
@@ -159,10 +159,10 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         );
         // A polled receiver is powered for a fix and then shut down, so the
         // position has to outlive the gap between polls.
-        let ttl = if gnss_interval == 0 {
+        let ttl = if gnss_interval_hours == 0 {
             GNSS_FIX_TTL_SECONDS
         } else {
-            gnss_interval * 60 + GNSS_POLL_TIMEOUT_SECONDS + 600
+            gnss_interval_hours * 3_600 + GNSS_POLL_TIMEOUT_SECONDS + 600
         };
         context.platform.set_gnss_fix_ttl(ttl);
         // Arm the receiver only now, so nothing can overrun it while the rest of
@@ -177,7 +177,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         Output::new(p.P1_14, Level::Low, OutputDrive::Standard).persist();
         (None, None)
     };
-    let gnss = gnss_task(gnss_uart, gnss_power, gnss_interval, &context.platform);
+    let gnss = gnss_task(
+        gnss_uart,
+        gnss_power,
+        gnss_interval_hours,
+        &context.platform,
+    );
     let sleep_request = repeater
         .run(true, async {
             if let Some(usb) = &mut usb {
@@ -248,6 +253,9 @@ const GNSS_FIX_TTL_SECONDS: u32 = 300;
 /// How long one poll waits for a fix before the receiver is shut down again.
 const GNSS_POLL_TIMEOUT_SECONDS: u32 = 240;
 
+/// How often the idle wait checks for a manual poll request.
+const GNSS_IDLE_TICK_SECONDS: u32 = 5;
+
 /// The shared rail and the receiver's control pins.
 struct GnssPower {
     vext: Output<'static>,
@@ -283,7 +291,7 @@ impl GnssPower {
 async fn gnss_task(
     uart: Option<Uarte<'static>>,
     power: Option<GnssPower>,
-    interval_minutes: u32,
+    interval_hours: u32,
     platform: &'static NrfPlatform,
 ) {
     let (Some(mut uart), Some(mut power)) = (uart, power) else {
@@ -293,7 +301,7 @@ async fn gnss_task(
         }
     };
 
-    if interval_minutes == 0 {
+    if interval_hours == 0 {
         power.power_on().await;
         read_sentences(&mut uart, platform, None).await;
         return;
@@ -306,7 +314,22 @@ async fn gnss_task(
         let deadline = Instant::now() + Duration::from_secs(GNSS_POLL_TIMEOUT_SECONDS.into());
         read_sentences(&mut uart, platform, Some(deadline)).await;
         power.power_off();
-        Timer::after_secs(u64::from(interval_minutes) * 60).await;
+
+        // Idle until the next scheduled poll, ticking so a manual request can
+        // shorten the wait without disturbing the schedule.
+        let next = Instant::now() + Duration::from_secs(u64::from(interval_hours) * 3_600);
+        loop {
+            if let Some(minutes) = platform.take_gnss_poll_request() {
+                power.power_on().await;
+                let deadline = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+                read_sentences(&mut uart, platform, Some(deadline)).await;
+                power.power_off();
+            }
+            if Instant::now() >= next {
+                break;
+            }
+            Timer::after_secs(u64::from(GNSS_IDLE_TICK_SECONDS)).await;
+        }
     }
 }
 

@@ -57,7 +57,7 @@ pub struct AppConfig {
     flood_advert_interval_hours: u32,
     sensor_interval_minutes: u32,
     gnss_enabled: bool,
-    gnss_interval_minutes: u32,
+    gnss_interval_hours: u32,
     lowvoltage: LowVoltageConfig,
     loop_detection: LoopDetection,
     multi_acks: bool,
@@ -329,7 +329,7 @@ impl AppConfig {
             flood_advert_interval_hours: stored.flood_advert_interval_hours,
             sensor_interval_minutes: stored.sensor_interval_minutes,
             gnss_enabled: stored.gnss_enabled,
-            gnss_interval_minutes: stored.gnss_interval_minutes,
+            gnss_interval_hours: stored.gnss_interval_hours,
             lowvoltage: stored.lowvoltage,
             loop_detection: stored.loop_detection,
             multi_acks: stored.multi_acks,
@@ -576,7 +576,7 @@ impl AppConfig {
             }
             "sensor.interval" => self.sensor_interval_minutes = defaults.sensor_interval_minutes,
             "gps.enabled" => self.gnss_enabled = defaults.gnss_enabled,
-            "gps.interval" => self.gnss_interval_minutes = defaults.gnss_interval_minutes,
+            "gps.interval" => self.gnss_interval_hours = defaults.gnss_interval_hours,
             "advert.interval" => self.advert_interval_minutes = defaults.advert_interval_minutes,
             "flood.advert.interval" => {
                 self.flood_advert_interval_hours = defaults.flood_advert_interval_hours
@@ -716,12 +716,12 @@ impl AppConfig {
     /// Zero keeps it running continuously, which is the right choice on mains
     /// power. A solar repeater sets this so the receiver is awake for one fix
     /// per interval and unpowered in between.
-    pub fn gnss_interval_minutes(&self) -> u32 {
-        self.gnss_interval_minutes
+    pub fn gnss_interval_hours(&self) -> u32 {
+        self.gnss_interval_hours
     }
 
-    pub fn set_gnss_interval_minutes(&mut self, minutes: u32) {
-        self.gnss_interval_minutes = minutes;
+    pub fn set_gnss_interval_hours(&mut self, minutes: u32) {
+        self.gnss_interval_hours = minutes;
     }
 
     pub fn loop_detection(&self) -> LoopDetection {
@@ -1015,7 +1015,7 @@ struct StoredAppConfig {
     flood_advert_interval_hours: u32,
     sensor_interval_minutes: u32,
     gnss_enabled: bool,
-    gnss_interval_minutes: u32,
+    gnss_interval_hours: u32,
     lowvoltage: LowVoltageConfig,
     loop_detection: LoopDetection,
     multi_acks: bool,
@@ -1077,7 +1077,7 @@ impl StoredAppConfig {
                 interval_seconds: 300,
             },
             gnss_enabled: false,
-            gnss_interval_minutes: 0,
+            gnss_interval_hours: 0,
             loop_detection: LoopDetection::default(),
             multi_acks: false,
             path_hash_mode: 0,
@@ -1121,7 +1121,7 @@ impl StoredAppConfig {
             flood_advert_interval_hours: config.flood_advert_interval_hours,
             sensor_interval_minutes: config.sensor_interval_minutes,
             gnss_enabled: config.gnss_enabled,
-            gnss_interval_minutes: config.gnss_interval_minutes,
+            gnss_interval_hours: config.gnss_interval_hours,
             lowvoltage: config.lowvoltage,
             loop_detection: config.loop_detection,
             multi_acks: config.multi_acks,
@@ -1315,7 +1315,7 @@ fn decode_config_layer(
             }
             "gps.enabled" => config.gnss_enabled = parse_bool(&value)?,
             "gps.interval" => {
-                config.gnss_interval_minutes = parse_gnss_interval(&value)?;
+                config.gnss_interval_hours = parse_gnss_interval_hours(&value)?;
             }
             "path.hash.mode" => {
                 config.path_hash_mode = parse_path_hash_mode(&value)?;
@@ -1610,8 +1610,8 @@ fn encode_config_delta(config: &StoredAppConfig, defaults: &StoredAppConfig) -> 
             if config.gnss_enabled { "on" } else { "off" }
         );
     }
-    if config.gnss_interval_minutes != defaults.gnss_interval_minutes {
-        let _ = writeln!(&mut out, "gps.interval={}", config.gnss_interval_minutes);
+    if config.gnss_interval_hours != defaults.gnss_interval_hours {
+        let _ = writeln!(&mut out, "gps.interval={}", config.gnss_interval_hours);
     }
     if config.path_hash_mode != defaults.path_hash_mode {
         let _ = writeln!(&mut out, "path.hash.mode={}", config.path_hash_mode);
@@ -1782,7 +1782,7 @@ fn encode_full_config_text_redacted(config: &StoredAppConfig, redact_secrets: bo
         "gps.enabled={}",
         if config.gnss_enabled { "on" } else { "off" }
     );
-    let _ = writeln!(&mut out, "gps.interval={}", config.gnss_interval_minutes);
+    let _ = writeln!(&mut out, "gps.interval={}", config.gnss_interval_hours);
     let _ = writeln!(&mut out, "path.hash.mode={}", config.path_hash_mode);
     let _ = writeln!(&mut out, "tier={}", config.tier);
     let _ = writeln!(&mut out, "multi.acks={}", u8::from(config.multi_acks));
@@ -2050,14 +2050,10 @@ fn parse_bool(input: &str) -> Option<bool> {
     }
 }
 
-/// Accepts 0 (continuous) or a polling interval of at least five minutes.
-pub fn parse_gnss_interval(input: &str) -> Option<u32> {
-    let minutes = input.trim().parse::<u32>().ok()?;
-    if minutes == 0 || (5..=10_080).contains(&minutes) {
-        Some(minutes)
-    } else {
-        None
-    }
+/// Accepts 0 (continuous) or a polling interval of whole hours, up to a week.
+pub fn parse_gnss_interval_hours(input: &str) -> Option<u32> {
+    let hours = input.trim().parse::<u32>().ok()?;
+    if hours <= 168 { Some(hours) } else { None }
 }
 
 pub fn parse_flood_max_hops(input: &str) -> Option<u8> {
@@ -3092,28 +3088,28 @@ mod tests {
     #[test]
     fn gps_interval_defaults_to_continuous_and_round_trips() {
         let mut config = AppConfig::generated_defaults([9; 32]);
-        assert_eq!(config.gnss_interval_minutes(), 0);
+        assert_eq!(config.gnss_interval_hours(), 0);
 
-        config.set_gnss_interval_minutes(360);
+        config.set_gnss_interval_hours(6);
         let stored = StoredAppConfig::from_app_config(&config);
         let encoded = encode_config_text(&stored);
         assert!(
             core::str::from_utf8(&encoded)
                 .unwrap()
-                .contains("gps.interval=360\n")
+                .contains("gps.interval=6\n")
         );
         let decoded = decode_config_text(&encoded, &defaults()).unwrap();
         assert_eq!(
-            AppConfig::from_stored(decoded, "storage").gnss_interval_minutes(),
-            360
+            AppConfig::from_stored(decoded, "storage").gnss_interval_hours(),
+            6
         );
 
         config.unset("gps.interval").unwrap();
-        assert_eq!(config.gnss_interval_minutes(), 0);
-        assert_eq!(parse_gnss_interval("0"), Some(0));
-        assert_eq!(parse_gnss_interval("360"), Some(360));
-        assert_eq!(parse_gnss_interval("1"), None);
-        assert_eq!(parse_gnss_interval("20000"), None);
+        assert_eq!(config.gnss_interval_hours(), 0);
+        assert_eq!(parse_gnss_interval_hours("0"), Some(0));
+        assert_eq!(parse_gnss_interval_hours("6"), Some(6));
+        assert_eq!(parse_gnss_interval_hours("168"), Some(168));
+        assert_eq!(parse_gnss_interval_hours("169"), None);
     }
 
     #[test]

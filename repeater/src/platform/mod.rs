@@ -123,6 +123,13 @@ pub trait Platform {
         None
     }
 
+    /// Asks the board for an immediate GNSS poll lasting `minutes`.
+    ///
+    /// Returns false on boards that cannot do it, so the CLI can say so.
+    fn request_gnss_poll(&self, _minutes: u32) -> bool {
+        false
+    }
+
     /// What the receiver has sent so far, for diagnosing a missing fix.
     fn gnss_diagnostics(&self) -> Option<GnssDiagnostics> {
         None

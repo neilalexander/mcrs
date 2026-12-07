@@ -863,6 +863,10 @@ async fn handle_command<P: Platform, S: Storage>(
     }
 
     let mut post_reply = None;
+    if let Some(text) = gps_poll_command(command, context).await {
+        return Some(command_response(request, text));
+    }
+
     let output = match command {
         "" => return None,
         "help" | "?" => help_text(),
@@ -1150,6 +1154,46 @@ async fn handle_command<P: Platform, S: Storage>(
     Some(response)
 }
 
+/// Handles `gps poll <minutes>`, which powers the receiver now rather than at
+/// the next scheduled interval.
+async fn gps_poll_command<P: Platform, S: Storage>(
+    command: &str,
+    context: &AppContext<P, S>,
+) -> Option<String> {
+    let value = command.strip_prefix("gps poll ").map(str::trim)?;
+    let Some(minutes) = value
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| (1..=1_440).contains(minutes))
+    else {
+        return Some(String::from("Error, expected 1 to 1440 minutes"));
+    };
+    if !context.with_config(|config| config.gnss_enabled()).await {
+        return Some(String::from("Error - gps.enabled is off"));
+    }
+    let interval = context
+        .with_config(|config| config.gnss_interval_hours())
+        .await;
+    if interval == 0 {
+        return Some(String::from(
+            "OK - receiver is already running continuously",
+        ));
+    }
+    if let Some(age) = context
+        .platform
+        .gnss_diagnostics()
+        .and_then(|diagnostics| diagnostics.seconds_since_fix)
+        && age <= 900
+    {
+        return Some(format!("OK - already have a fix from {age}s ago"));
+    }
+    Some(if context.platform.request_gnss_poll(minutes) {
+        format!("OK - polling for a fix for up to {minutes} minutes")
+    } else {
+        String::from("Error - this board cannot poll on demand")
+    })
+}
+
 fn command_response(request: CliRequest, text: String) -> CliResponse {
     log_command_output(request, &text);
     CliResponse {
@@ -1358,11 +1402,13 @@ async fn handle_get_command<P: Platform, S: Storage>(
         "gps.interval" => {
             context
                 .with_config(|config| {
-                    let minutes = config.gnss_interval_minutes();
-                    if minutes == 0 {
+                    let hours = config.gnss_interval_hours();
+                    if hours == 0 {
                         String::from("> 0 (continuous)")
+                    } else if hours == 1 {
+                        String::from("> 1 hour")
                     } else {
-                        format!("> {} minutes", minutes)
+                        format!("> {hours} hours")
                     }
                 })
                 .await
@@ -1807,19 +1853,20 @@ async fn handle_set_command<P: Platform, S: Storage>(
     }
 
     if let Some(value) = config.strip_prefix("gps.interval ").map(str::trim) {
-        let Some(minutes) = crate::app::config::parse_gnss_interval(value) else {
-            return String::from("Error, expected 0 (continuous) or 5 to 10080 minutes");
+        let Some(hours) = crate::app::config::parse_gnss_interval_hours(value) else {
+            return String::from("Error, expected 0 (continuous) or 1 to 168 hours");
         };
         return match context
             .update_config(|config| {
-                config.set_gnss_interval_minutes(minutes);
+                config.set_gnss_interval_hours(hours);
                 Ok(())
             })
             .await
         {
             Ok(()) => format!(
-                "OK - gps.interval now: {} minutes (takes effect after restart)",
-                minutes
+                "OK - gps.interval now: {} {} (takes effect after restart)",
+                hours,
+                if hours == 1 { "hour" } else { "hours" }
             ),
             Err(error) => format!("Error: {}", error),
         };

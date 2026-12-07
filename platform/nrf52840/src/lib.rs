@@ -64,6 +64,8 @@ pub struct NrfPlatform {
     /// The board's GNSS task writes the latest fix here.
     gnss: Cell<Option<(GnssStatus, u32)>>,
     gnss_fix_ttl: Cell<u32>,
+    /// Minutes requested for an immediate poll; zero when none is pending.
+    gnss_poll_request: core::sync::atomic::AtomicU32,
     gnss_trace: Cell<GnssTrace>,
     last_gsv: Cell<([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize)>,
 }
@@ -83,6 +85,7 @@ impl NrfPlatform {
             wall_clock_offset: Cell::new(0),
             gnss: Cell::new(None),
             gnss_fix_ttl: Cell::new(GNSS_FIX_MAX_AGE_SECONDS),
+            gnss_poll_request: core::sync::atomic::AtomicU32::new(0),
             gnss_trace: Cell::new(GnssTrace::default()),
             last_gsv: Cell::new(([0u8; mcrs_repeater::platform::GNSS_RAW_LEN], 0)),
         }
@@ -107,6 +110,23 @@ impl NrfPlatform {
     /// polling interval, so the position survives between polls.
     pub fn set_gnss_fix_ttl(&self, seconds: u32) {
         self.gnss_fix_ttl.set(seconds);
+    }
+
+    /// Asks the GNSS task for an immediate poll lasting `minutes`.
+    pub fn request_gnss_poll(&self, minutes: u32) {
+        self.gnss_poll_request
+            .store(minutes, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Takes a pending poll request, if there is one.
+    pub fn take_gnss_poll_request(&self) -> Option<u32> {
+        match self
+            .gnss_poll_request
+            .swap(0, core::sync::atomic::Ordering::Relaxed)
+        {
+            0 => None,
+            minutes => Some(minutes),
+        }
     }
 
     /// Keeps the most recent GSV sentence, so its raw fields can be inspected.
@@ -174,6 +194,11 @@ impl Platform for NrfPlatform {
         Some(status)
     }
 
+    fn request_gnss_poll(&self, minutes: u32) -> bool {
+        NrfPlatform::request_gnss_poll(self, minutes);
+        true
+    }
+
     fn gnss_raw_sentence(&self) -> Option<([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize)> {
         let (buffer, len) = self.last_gsv.get();
         (len > 0).then_some((buffer, len))
@@ -190,6 +215,7 @@ impl Platform for NrfPlatform {
             seconds_since_fix: self
                 .gnss
                 .get()
+                .filter(|(status, _)| status.quality > 0)
                 .map(|(_, captured_at)| uptime_seconds().saturating_sub(captured_at)),
             satellites_in_view: trace
                 .visible_at
