@@ -1072,35 +1072,40 @@ async fn handle_command<P: Platform, S: Storage>(
         "board" => String::from(context.platform.model()),
         "gps" => {
             let diagnostics = context.platform.gnss_diagnostics();
-            let fix = match context.platform.gnss_status() {
-                Some(fix) if fix.quality > 0 => {
-                    // The receiver's own GSA fix type is authoritative; the
-                    // satellite count is only a fallback for receivers that do
-                    // not send GSA.
-                    let level = match diagnostics.and_then(|diagnostics| diagnostics.fix_mode) {
-                        Some(GnssFixMode::ThreeDimensional) => "3D",
-                        Some(GnssFixMode::TwoDimensional) => "2D",
-                        None if fix.satellites >= 4 => "3D",
-                        None if fix.satellites == 3 => "2D",
-                        None => "",
-                    };
-                    let label = if level.is_empty() {
-                        String::from("GPS: fix")
-                    } else {
-                        format!("GPS: {level} fix")
-                    };
-                    format!(
-                        "{label}, lat={} lon={} sats={}",
-                        format_optional_coordinate(Some(fix.latitude_microdegrees)),
-                        format_optional_coordinate(Some(fix.longitude_microdegrees)),
-                        fix.satellites
-                    )
+            let enabled = context.with_config(|config| config.gnss_enabled()).await;
+            let fix = if !enabled {
+                String::from("GPS: disabled (gps.enabled off)")
+            } else {
+                match context.platform.gnss_status() {
+                    Some(fix) if fix.quality > 0 => {
+                        // The receiver's own GSA fix type is authoritative; the
+                        // satellite count is only a fallback for receivers that do
+                        // not send GSA.
+                        let level = match diagnostics.and_then(|diagnostics| diagnostics.fix_mode) {
+                            Some(GnssFixMode::ThreeDimensional) => "3D",
+                            Some(GnssFixMode::TwoDimensional) => "2D",
+                            None if fix.satellites >= 4 => "3D",
+                            None if fix.satellites == 3 => "2D",
+                            None => "",
+                        };
+                        let label = if level.is_empty() {
+                            String::from("GPS: fix")
+                        } else {
+                            format!("GPS: {level} fix")
+                        };
+                        format!(
+                            "{label}, lat={} lon={} sats={}",
+                            format_optional_coordinate(Some(fix.latitude_microdegrees)),
+                            format_optional_coordinate(Some(fix.longitude_microdegrees)),
+                            fix.satellites
+                        )
+                    }
+                    _ => String::from("GPS: no fix"),
                 }
-                _ => String::from("GPS: no fix"),
             };
             // Say what the receiver has actually sent, so a quiet receiver is
             // not mistaken for one that is trying to fix.
-            match diagnostics {
+            match diagnostics.filter(|_| enabled) {
                 Some(diagnostics) => format!(
                     "{fix}; nmea {}B {} ok {} bad {} gga, view {} cno {} hdop {}, last {}",
                     diagnostics.bytes,
@@ -1338,6 +1343,11 @@ async fn handle_get_command<P: Platform, S: Storage>(
         "multi.acks" => {
             context
                 .with_config(|config| format!("> {}", u8::from(config.multi_acks())))
+                .await
+        }
+        "gps.enabled" => {
+            context
+                .with_config(|config| format!("> {}", on_off_text(config.gnss_enabled())))
                 .await
         }
         "loop.detect" => {
@@ -1779,6 +1789,25 @@ async fn handle_set_command<P: Platform, S: Storage>(
         };
     }
 
+    if let Some(value) = config.strip_prefix("gps.enabled ").map(str::trim) {
+        let Some(enabled) = parse_bool(value) else {
+            return String::from("Error, expected on or off");
+        };
+        return match context
+            .update_config(|config| {
+                config.set_gnss_enabled(enabled);
+                Ok(())
+            })
+            .await
+        {
+            // The receiver is powered at start-up, so this needs a restart.
+            Ok(()) => format!(
+                "OK - gps.enabled now: {} (takes effect after restart)",
+                on_off_text(enabled)
+            ),
+            Err(error) => format!("Error: {}", error),
+        };
+    }
     if let Some(value) = config.strip_prefix("multi.acks ").map(str::trim) {
         let enabled = match value {
             "0" => false,

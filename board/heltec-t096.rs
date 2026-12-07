@@ -57,10 +57,6 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     config.lfclk_source = embassy_nrf::config::LfclkSource::ExternalXtal;
     let p = embassy_nrf::init(config);
 
-    // Vext powers the display and the GNSS, so it has to be up for the
-    // receiver even though the display itself is unused.
-    Output::new(p.P0_26, Level::High, OutputDrive::Standard).persist();
-
     let mut nss = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
     let mut reset = Output::new(p.P0_16, Level::Low, OutputDrive::Standard);
     let mut frontend = T096Frontend {
@@ -82,15 +78,6 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
 
     frontend.enable().await;
     reset.set_high();
-
-    // UC6580: VGNSS_Ctrl (P0.06) is active low, GNSS_RST (P1.14) is active low.
-    // The rail is already up, so enable the receiver first and only then release
-    // reset, which is the order the vendor firmware uses.
-    Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
-    let mut gnss_reset = Output::new(p.P1_14, Level::Low, OutputDrive::Standard);
-    Timer::after_millis(100).await;
-    gnss_reset.set_high();
-    gnss_reset.persist();
 
     // Heltec's HT-n5262G application VID/PID.
     let mut usb_config = embassy_usb::Config::new(0x239a, 0x8071);
@@ -158,9 +145,31 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         &mut led,
     );
     let context = repeater.context();
-    // Arm the receiver only now, so nothing can overrun it while the rest of
-    // the board is still starting up.
-    let gnss_uart = Uarte::new(p.UARTE0, p.P0_23, p.P0_25, Irqs, uarte::Config::default());
+    // The receiver stays unpowered unless it has been enabled: Vext feeds it
+    // together with the display, so leaving the flag clear keeps both off.
+    let gnss_enabled = context.with_config(|config| config.gnss_enabled()).await;
+    let gnss_uart = if gnss_enabled {
+        // UC6580: VGNSS_Ctrl (P0.06) is active low, GNSS_RST (P1.14) is active
+        // low. The rail comes up first, then the receiver is enabled, and only
+        // then is reset released, which is the order the vendor firmware uses.
+        Output::new(p.P0_26, Level::High, OutputDrive::Standard).persist();
+        Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
+        let mut gnss_reset = Output::new(p.P1_14, Level::Low, OutputDrive::Standard);
+        Timer::after_millis(100).await;
+        gnss_reset.set_high();
+        gnss_reset.persist();
+        // Arm the receiver only now, so nothing can overrun it while the rest of
+        // the board is still starting up.
+        Some(Uarte::new(
+            p.UARTE0,
+            p.P0_23,
+            p.P0_25,
+            Irqs,
+            uarte::Config::default(),
+        ))
+    } else {
+        None
+    };
     let gnss = gnss_task(gnss_uart, &context.platform);
     let sleep_request = repeater
         .run(true, async {
@@ -226,7 +235,13 @@ impl RadioFrontend for T096Frontend {
 /// A constellation's count is dropped if it has not reported for this long.
 const GNSS_VIEW_WINDOW_SECONDS: u32 = 60;
 
-async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
+async fn gnss_task(uart: Option<Uarte<'static>>, platform: &'static NrfPlatform) {
+    let Some(mut uart) = uart else {
+        // Disabled: stay parked so the other board tasks keep running.
+        loop {
+            Timer::after_secs(3_600).await;
+        }
+    };
     let mut chunk = [0u8; 64];
     let mut line = [0u8; mcrs_nrf::gnss::MAX_SENTENCE_LEN];
     let mut len = 0;
