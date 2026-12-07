@@ -74,6 +74,23 @@ set lat 51.494720
 set lon -0.135278
 ```
 
+## GNSS
+
+On boards with a receiver (currently the Heltec T096) the position can come from GNSS rather than fixed coordinates. The receiver is off by default because it draws current for as long as it is powered.
+
+| Command | Default | Accepted values | What it does |
+| --- | --- | --- | --- |
+| `set gps.enabled <state>` | `off` | `on`, `off` | Powers the receiver and reads it. With it off, the rail feeding the receiver and the display is held low. |
+| `set gps.interval <hours>` | `0` | `0`, or `1`–`168` | `0` keeps the receiver running. Any other value powers it for one fix every N hours and shuts it down in between. |
+
+Both take effect after a restart.
+
+A poll that starts without a fix stays powered until it gets one, then shuts down and waits for the next interval. That covers a cold receiver at install time and a node that has been moved. A poll that already holds a fix stops after four minutes, which is enough to refresh it. `gps poll <minutes>` starts a poll immediately without changing the schedule.
+
+A fix replaces the stored location when it is more than about 110 metres from it, so the position survives reboots and remains the fallback in adverts. The reverse also applies: `set lat` and `set lon` are overwritten by the next fix that disagrees with them.
+
+`gps` reports the current state. [docs/gnss.md](docs/gnss.md) explains the counters and how to tell a receiver that cannot see the sky from one that is not running.
+
 ## ACLs
 
 In addition to the password login method, ACLs can be set to allow certain companion devices admin access with or without the password, for convenience. Similarly, you can deny login altogether to certain companion devices using their public key.

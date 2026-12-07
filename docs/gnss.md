@@ -143,10 +143,16 @@ GPS: disabled (gps.enabled off)
 | `view` high, `cno` 0, `hdop` 99.99 | Receiver is running but hearing nothing. Satellites in view come from the almanac; empty C/N0 is the real signal. Indoors behind glass this is normal. |
 | `cno` > 30, `hdop` still 99.99 | Signals are good, geometry is not yet a solution; keep waiting |
 | `bad` climbing | Garbage bytes: wrong baud, or a floating line |
-| `last` climbing, `view`/`cno` turning to `?` | The receiver is powered down between polls, which is the polled state working |
+| `last` climbing, `view`/`cno` turning to `?` | The receiver is powered down with a fix held, which is the polled state working |
+| Counters climbing indefinitely with no fix | Expected: a poll without a fix does not time out. If the site has no sky view, the receiver keeps running until the battery is removed. |
 
 ## Power
 
 The receiver draws tens of milliamps whenever it is powered, and it shares `Vext` with the display,
 so `gps.enabled` off switches both. For a solar site the useful setting is a handful of polls a
-day: `gps.interval 6` is four, `24` is one. Each poll is awake for at most 240 s.
+day: `gps.interval 6` is four, `24` is one.
+
+A poll that already holds a fix is awake for at most 240 s. A poll that has no fix is not bounded,
+because giving up is what would leave a newly installed or newly moved node without a position.
+On a site with no sky view that means the receiver runs until the battery is removed, so check the
+antenna before deploying one.
