@@ -15,8 +15,8 @@ use mcrs_esp32s3::{
 };
 
 use mcrs_repeater::{
-    app::config::AppConfig,
-    platform::{LocalConsole, RadioFrontend},
+    app::config::{AppConfig, RadioConfig},
+    platform::{FemGainSupport, LocalConsole, RadioFrontend},
 };
 
 const MODEL: &str = "Heltec V4";
@@ -77,6 +77,8 @@ struct HeltecV4Frontend {
     kct_ctx: RadioOutput,
     gc_tx_enable: RadioOutput,
     kind: HeltecV4FrontendKind,
+    rx_gain: bool,
+    tx_gain: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -132,11 +134,25 @@ impl HeltecV4Frontend {
             kct_ctx,
             gc_tx_enable,
             kind,
+            rx_gain: true,
+            tx_gain: true,
         }
     }
 }
 
 impl RadioFrontend for HeltecV4Frontend {
+    fn fem_gain_support(&self) -> FemGainSupport {
+        FemGainSupport {
+            rx: matches!(self.kind, HeltecV4FrontendKind::Kct8103l),
+            tx: matches!(self.kind, HeltecV4FrontendKind::Gc1109),
+        }
+    }
+
+    fn configure(&mut self, config: RadioConfig) {
+        self.rx_gain = config.fem_rx_gain;
+        self.tx_gain = config.fem_tx_gain;
+    }
+
     fn shutdown(&mut self) {
         let _ = self.gc_tx_enable.set_low();
         let _ = self.kct_ctx.set_low();
@@ -152,7 +168,7 @@ impl RadioFrontend for HeltecV4Frontend {
                 let _ = self.gc_tx_enable.set_low();
             }
             HeltecV4FrontendKind::Kct8103l => {
-                let _ = self.kct_ctx.set_low();
+                let _ = self.kct_ctx.set_level(Level::from(!self.rx_gain));
             }
         }
     }
@@ -162,7 +178,7 @@ impl RadioFrontend for HeltecV4Frontend {
         self.shared_enable.set_level(Level::High);
         match self.kind {
             HeltecV4FrontendKind::Gc1109 => {
-                let _ = self.gc_tx_enable.set_high();
+                let _ = self.gc_tx_enable.set_level(Level::from(self.tx_gain));
             }
             HeltecV4FrontendKind::Kct8103l => {
                 let _ = self.kct_ctx.set_high();

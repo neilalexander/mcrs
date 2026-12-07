@@ -72,7 +72,9 @@ where
 
         // The repeater runs until the board reboots, so the context is never
         // freed. Leaking it lets the board's own tasks share it.
-        let context = Box::leak(Box::new(AppContext::new(platform, config, storage)));
+        let mut context = AppContext::new(platform, config, storage);
+        context.fem_gain_support = radio.fem_gain_support();
+        let context = Box::leak(Box::new(context));
 
         Self {
             context,

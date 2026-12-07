@@ -512,6 +512,8 @@ mod tests {
         coding_rate: config::CodingRate::Cr4_8,
         transmit_power_dbm: 22,
         rx_boost: false,
+        fem_rx_gain: true,
+        fem_tx_gain: true,
     };
 
     #[test]

@@ -43,7 +43,7 @@ use mcrs_protocol::{
 
 #[cfg(feature = "mqtt")]
 use crate::app::mqtt::MqttContext;
-use crate::platform::{ChannelStatus, Platform, Storage};
+use crate::platform::{ChannelStatus, FemGainSupport, Platform, Storage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopDetection {
@@ -154,6 +154,7 @@ pub struct AppContext<P, S> {
     sensor_readings: RefCell<crate::platform::sensors::SensorReadings>,
     last_rssi: AtomicI16,
     noise_floor_dbm: Cell<Option<i16>>,
+    pub(crate) fem_gain_support: FemGainSupport,
     last_snr_quarters: AtomicI16,
 }
 
@@ -204,6 +205,7 @@ impl<P: Platform, S: Storage> AppContext<P, S> {
             sensor_readings: RefCell::new(Default::default()),
             last_rssi: AtomicI16::new(0),
             noise_floor_dbm: Cell::new(None),
+            fem_gain_support: FemGainSupport::default(),
             last_snr_quarters: AtomicI16::new(0),
         }
     }
