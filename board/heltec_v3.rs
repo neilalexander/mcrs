@@ -3,12 +3,11 @@
 
 use defmt::error;
 use esp_hal::uart::{Config as UartConfig, Uart};
-use mcrs_esp32s3::{
-    BoardConfig, Devices, Repeater,
-    heltec::{NoRadioFrontend, wifi_task},
-    idle_loop,
+use mcrs_esp32s3::{BoardConfig, Devices, Repeater, heltec::wifi_task, idle_loop};
+use mcrs_repeater::{
+    app::config::AppConfig,
+    platform::{LocalConsole, NoRadioFrontend},
 };
-use mcrs_repeater::{app::config::AppConfig, platform::LocalConsole};
 
 const MODEL: &str = "Heltec V3";
 

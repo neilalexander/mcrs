@@ -21,9 +21,7 @@ pub(crate) mod rng;
 pub use esp::*;
 
 use crate::{
-    heltec::{
-        BatteryMonitor, BoardRadio, MEMORY_PROFILE, RadioFrontend, STORAGE_LAYOUT, WifiResources,
-    },
+    heltec::{BatteryMonitor, MEMORY_PROFILE, STORAGE_LAYOUT, WifiResources},
     spi_device::BlockingExclusiveSpiDevice,
 };
 use core::{
@@ -53,7 +51,7 @@ use esp_hal::{
 };
 use mcrs_repeater::{
     memory::MemoryProfile,
-    platform::{Battery, OtaStatus, Platform, Radio, led::GpioLed},
+    platform::{Battery, BoardRadio, OtaStatus, Platform, Radio, RadioFrontend, led::GpioLed},
 };
 use mcrs_ssd1306::PowerActiveLevel;
 use mcrs_sx1262::Sx1262;

@@ -15,10 +15,13 @@
 //! no hardware.
 
 pub mod led;
+mod radio;
 pub mod sensors;
 pub mod storage;
 
-use crate::{app::config::RadioConfig, memory::MemoryProfile};
+pub use radio::{BoardRadio, NoRadioFrontend, Radio, RadioFrontend, ReceivedPacket};
+
+use crate::memory::MemoryProfile;
 use core::{convert::Infallible, future::Future, net::SocketAddrV4};
 use embedded_hal_async::{delay::DelayNs, digital::Wait};
 use embedded_io_async::{ErrorType, Read, Write};
@@ -107,47 +110,6 @@ pub trait Storage {
     /// Replaces the file `key`. A power cut leaves either the old or the new
     /// contents.
     fn write_atomic(&mut self, key: &str, data: &[u8]) -> Result<(), storage::Error>;
-}
-
-/// A packet that [`Radio::read_received`] copied into the caller's buffer.
-pub struct ReceivedPacket {
-    pub len: usize,
-    /// Signal strength in dBm.
-    pub rssi: i16,
-    /// Signal-to-noise ratio in quarters of a dB.
-    pub snr_quarters: i16,
-}
-
-/// A LoRa radio, which the repeater starts once it has loaded the radio
-/// settings. Whatever the settings, packets have MeshCore's format: an
-/// explicit header, a CRC, standard IQ, the private sync word and a preamble of
-/// [`RadioConfig::PREAMBLE_LENGTH`] symbols.
-pub trait Radio {
-    /// Sets the radio up with `config`, failing if the chip can't use a
-    /// setting. The repeater calls this once, before any other method, and
-    /// runs without the radio if it fails.
-    fn start(&mut self, config: RadioConfig) -> impl Future<Output = Result<(), ()>>;
-
-    fn start_receive(&mut self) -> impl Future<Output = Result<(), ()>>;
-
-    fn wait_for_irq(&mut self) -> impl Future<Output = Result<(), ()>>;
-
-    fn read_received(
-        &mut self,
-        buffer: &mut [u8],
-    ) -> impl Future<Output = Result<Option<ReceivedPacket>, ()>>;
-
-    /// Runs channel activity detection.
-    fn channel_is_busy(&mut self) -> impl Future<Output = Result<bool, ()>>;
-
-    /// Instantaneous idle-channel RSSI in dBm while receiving. Returns `None`
-    /// if a packet is in progress or the measurement fails. Must leave
-    /// reception and pending packet IRQs intact.
-    fn sample_noise_floor(&mut self) -> impl Future<Output = Option<i16>>;
-
-    fn transmit(&mut self, payload: &[u8]) -> impl Future<Output = Result<(), ()>>;
-
-    fn shutdown(&mut self) -> impl Future<Output = Result<(), ()>>;
 }
 
 /// What the status screen shows.

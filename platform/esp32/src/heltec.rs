@@ -17,11 +17,13 @@ use esp_hal::{
 };
 use esp_radio::wifi::{AuthenticationMethod, Config, ap::AccessPointConfig, sta::StationConfig};
 use mcrs_repeater::{
-    app::{AppContext, config::RadioConfig},
+    app::AppContext,
     memory::MemoryProfile,
-    platform::{Battery, Platform, Radio, ReceivedPacket, Storage},
+    platform::{Battery, Platform, Storage},
 };
 use static_cell::StaticCell;
+
+pub use mcrs_repeater::platform::{BoardRadio, NoRadioFrontend, RadioFrontend};
 
 pub type RadioOutput = Output<'static>;
 pub type RadioInput = Input<'static>;
@@ -68,21 +70,6 @@ pub struct BatteryMonitor<'d> {
     pub ctrl: Flex<'d>,
     pub ctrl_active_level: Level,
     pub ctrl_inactive_level: Level,
-}
-
-pub trait RadioFrontend {
-    fn set_rx_mode(&mut self);
-    fn set_tx_mode(&mut self);
-    fn shutdown(&mut self);
-}
-
-#[allow(dead_code)]
-pub struct NoRadioFrontend;
-
-impl RadioFrontend for NoRadioFrontend {
-    fn set_rx_mode(&mut self) {}
-    fn set_tx_mode(&mut self) {}
-    fn shutdown(&mut self) {}
 }
 
 pub fn generate_identity_seed(rng: RNG<'_>, adc: ADC1<'_>) -> [u8; 32] {
@@ -713,64 +700,6 @@ impl BatterySampleError {
             Self::RawZero => warn!("Battery: ADC raw sample is zero"),
             Self::Arithmetic => error!("Battery: sample conversion failed"),
         }
-    }
-}
-
-/// A radio with the board's frontend switched to match each operation.
-pub struct BoardRadio<R, FRONTEND> {
-    receiver: R,
-    frontend: FRONTEND,
-}
-
-impl<R, FRONTEND> BoardRadio<R, FRONTEND> {
-    pub fn new(receiver: R, frontend: FRONTEND) -> Self {
-        Self { receiver, frontend }
-    }
-}
-
-impl<R, FRONTEND> Radio for BoardRadio<R, FRONTEND>
-where
-    R: Radio,
-    FRONTEND: RadioFrontend,
-{
-    async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
-        self.receiver.start(config).await
-    }
-
-    async fn start_receive(&mut self) -> Result<(), ()> {
-        self.frontend.set_rx_mode();
-        self.receiver.start_receive().await
-    }
-
-    async fn wait_for_irq(&mut self) -> Result<(), ()> {
-        self.receiver.wait_for_irq().await
-    }
-
-    async fn read_received(&mut self, buffer: &mut [u8]) -> Result<Option<ReceivedPacket>, ()> {
-        self.receiver.read_received(buffer).await
-    }
-
-    async fn channel_is_busy(&mut self) -> Result<bool, ()> {
-        self.frontend.set_rx_mode();
-        self.receiver.channel_is_busy().await
-    }
-
-    async fn sample_noise_floor(&mut self) -> Option<i16> {
-        self.receiver.sample_noise_floor().await
-    }
-
-    async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
-        self.frontend.set_tx_mode();
-        let result = self.receiver.transmit(payload).await;
-        self.frontend.set_rx_mode();
-        result
-    }
-
-    async fn shutdown(&mut self) -> Result<(), ()> {
-        // Disable the frontend even if the transceiver sleep command fails
-        // or stalls. No normal radio operations may run after this point.
-        self.frontend.shutdown();
-        self.receiver.shutdown().await
     }
 }
 

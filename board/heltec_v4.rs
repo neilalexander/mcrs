@@ -10,11 +10,14 @@ use esp_hal::{
 };
 use mcrs_esp32s3::{
     BoardConfig, Devices, Repeater,
-    heltec::{RadioFrontend, RadioOutput, wifi_task},
+    heltec::{RadioOutput, wifi_task},
     radio_delay,
 };
 
-use mcrs_repeater::{app::config::AppConfig, platform::LocalConsole};
+use mcrs_repeater::{
+    app::config::AppConfig,
+    platform::{LocalConsole, RadioFrontend},
+};
 
 const MODEL: &str = "Heltec V4";
 

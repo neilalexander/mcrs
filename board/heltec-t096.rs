@@ -25,7 +25,7 @@ use mcrs_repeater::{
     Repeater,
     app::config::AppConfig,
     platform::{
-        NoDisplay,
+        BoardRadio, NoDisplay, RadioFrontend,
         led::{GpioLed, PinState},
     },
 };
@@ -60,9 +60,11 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
 
     let mut nss = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
     let mut reset = Output::new(p.P0_16, Level::Low, OutputDrive::Standard);
-    let mut fem_power = Output::new(p.P0_30, Level::Low, OutputDrive::Standard);
-    let mut fem_csd = Output::new(p.P0_12, Level::Low, OutputDrive::Standard);
-    let mut fem_ctx = Output::new(p.P1_09, Level::Low, OutputDrive::Standard);
+    let mut frontend = T096Frontend {
+        power: Output::new(p.P0_30, Level::Low, OutputDrive::Standard),
+        csd: Output::new(p.P0_12, Level::Low, OutputDrive::Standard),
+        ctx: Output::new(p.P1_09, Level::Low, OutputDrive::Standard),
+    };
 
     let mut battery = NrfBattery::new(
         p.SAADC,
@@ -75,13 +77,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     sleep::check_startup_voltage(&mut battery, &mut storage).await;
     storage.initialize();
 
-    // MeshCore defaults to CTX high in both TX and RX (external LNA bypassed).
-    // SX1262 DIO2 handles the RF switch between transmit and receive.
-    fem_power.set_high();
-    Timer::after_millis(1).await;
-    fem_ctx.set_high();
-    fem_csd.set_high();
-    Timer::after_millis(1).await;
+    frontend.enable().await;
     reset.set_high();
 
     // Heltec's HT-n5262G application VID/PID.
@@ -114,7 +110,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     spi_config.frequency = spim::Frequency::M2;
     let mut spim = Spim::new(p.TWISPI1, Irqs, p.P1_08, p.P0_14, p.P0_11, spi_config);
     let spi = ExclusiveDevice::new(&mut spim, &mut nss, Delay).unwrap();
-    let mut radio = Sx1262::new(
+    let radio = Sx1262::new(
         spi,
         &mut reset,
         dio1,
@@ -126,6 +122,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
             use_dcdc: true,
         },
     );
+    let mut radio = BoardRadio::new(radio, frontend);
     let platform = NrfPlatform::new(MODEL, Rng::new_blocking(p.RNG));
 
     let mut led = GpioLed::new(
@@ -162,14 +159,47 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     let lowvoltage = context.with_config(|config| config.lowvoltage()).await;
     battery.shutdown();
     let radio_asleep = sleep::shutdown_radio(&mut radio).await;
+    // Keep the frontend pins driven low while the transceiver releases its pins.
+    let (radio, _frontend) = radio.into_parts();
     drop(radio);
     drop(spim);
     drop(sensors);
     if !radio_asleep {
         reset.set_low();
     }
-    fem_csd.set_low();
-    fem_ctx.set_low();
-    fem_power.set_low();
     sleep::enter(sleep_request, lowvoltage, &mut battery).await
+}
+
+struct T096Frontend {
+    power: Output<'static>,
+    csd: Output<'static>,
+    ctx: Output<'static>,
+}
+
+impl T096Frontend {
+    async fn enable(&mut self) {
+        self.power.set_high();
+        Timer::after_millis(1).await;
+        self.set_rx_mode();
+        Timer::after_millis(1).await;
+    }
+}
+
+impl RadioFrontend for T096Frontend {
+    fn set_rx_mode(&mut self) {
+        // CTX stays high in MeshCore's default RX bypass mode. DIO2 switches RF paths.
+        self.ctx.set_high();
+        self.csd.set_high();
+    }
+
+    fn set_tx_mode(&mut self) {
+        // TX uses the same CTX and CSD levels as RX bypass.
+        self.set_rx_mode();
+    }
+
+    fn shutdown(&mut self) {
+        self.csd.set_low();
+        self.ctx.set_low();
+        self.power.set_low();
+    }
 }
