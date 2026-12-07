@@ -281,6 +281,17 @@ async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
                             platform.note_gnss_fix_mode(fix_type);
                         }
                     }
+                    if let Some(utc) = mcrs_nrf::gnss::parse_rmc(sentence) {
+                        if let Some(epoch) = mcrs_nrf::gnss::unix_seconds(utc) {
+                            // There is no RTC, so after a power cycle the clock
+                            // restarts near zero. Take the receiver's time when it
+                            // runs ahead; never step backwards, which would
+                            // invalidate the time checks around remote sessions.
+                            if epoch > platform.now_seconds().saturating_add(60) {
+                                platform.set_wall_clock_if_forward(epoch);
+                            }
+                        }
+                    }
                     if let Some(fix) = mcrs_nrf::gnss::parse_gga(sentence) {
                         platform.set_gnss_status(Some(GnssStatus {
                             latitude_microdegrees: fix.latitude_microdegrees,
