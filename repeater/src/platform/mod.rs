@@ -57,6 +57,32 @@ fn console_log_prefixes_each_physical_line() {
     assert!(CONSOLE_LOG.try_receive().is_err());
 }
 
+/// The dimensional level of the receiver's current solution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GnssFixMode {
+    /// Latitude and longitude only; altitude is held or supplied.
+    TwoDimensional,
+    /// Latitude, longitude and altitude.
+    ThreeDimensional,
+}
+
+/// Counters describing what the GNSS receiver has actually sent, so a quiet
+/// receiver can be told apart from one that is talking but cannot fix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GnssDiagnostics {
+    pub bytes: u32,
+    pub sentences: u32,
+    pub bad_checksums: u32,
+    pub gga_sentences: u32,
+    /// Seconds since the last valid sentence, or `None` if none has arrived.
+    pub seconds_since_sentence: Option<u32>,
+    /// Satellites the receiver can see, summed across constellations.
+    /// `None` means no GSV has arrived recently.
+    pub satellites_in_view: Option<u8>,
+    /// The dimensional level of the solution, as the receiver reports it.
+    pub fix_mode: Option<GnssFixMode>,
+}
+
 /// A position from the board's GNSS receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GnssStatus {
@@ -79,6 +105,11 @@ pub trait Platform {
     /// The latest GNSS fix, for boards that have a receiver. Positions from
     /// here take precedence over the configured identity location in adverts.
     fn gnss_status(&self) -> Option<GnssStatus> {
+        None
+    }
+
+    /// What the receiver has sent so far, for diagnosing a missing fix.
+    fn gnss_diagnostics(&self) -> Option<GnssDiagnostics> {
         None
     }
 

@@ -8,11 +8,34 @@ use embassy_nrf::{mode::Blocking, pac::POWER, rng::Rng};
 use embassy_time::{Delay, Instant};
 use mcrs_repeater::{
     memory::MemoryProfile,
-    platform::{GnssStatus, OtaStatus, Platform},
+    platform::{GnssDiagnostics, GnssFixMode, GnssStatus, OtaStatus, Platform},
 };
 
 pub mod battery;
 pub mod gnss;
+
+/// How long a fix stays usable after the last sentence that produced it.
+const GNSS_FIX_MAX_AGE_SECONDS: u32 = 300;
+
+/// How long a satellite visibility figure stays worth reporting.
+const GNSS_VISIBLE_MAX_AGE_SECONDS: u32 = 60;
+
+/// How long the receiver's reported fix type stays worth reporting.
+const GNSS_FIX_MODE_MAX_AGE_SECONDS: u32 = 60;
+
+/// Running totals of what the receiver has sent.
+#[derive(Clone, Copy, Default)]
+struct GnssTrace {
+    bytes: u32,
+    sentences: u32,
+    bad: u32,
+    gga: u32,
+    last_at: Option<u32>,
+    visible: u8,
+    visible_at: Option<u32>,
+    fix_type: Option<u8>,
+    fix_type_at: Option<u32>,
+}
 mod littlefs;
 pub mod sensors;
 pub mod sleep;
@@ -37,7 +60,8 @@ pub struct NrfPlatform {
     /// Added to the uptime to give Unix time. The wall clock is lost on reboot.
     wall_clock_offset: Cell<u32>,
     /// The board's GNSS task writes the latest fix here.
-    gnss: Cell<Option<GnssStatus>>,
+    gnss: Cell<Option<(GnssStatus, u32)>>,
+    gnss_trace: Cell<GnssTrace>,
 }
 
 impl NrfPlatform {
@@ -54,12 +78,52 @@ impl NrfPlatform {
             rng: RefCell::new(rng),
             wall_clock_offset: Cell::new(0),
             gnss: Cell::new(None),
+            gnss_trace: Cell::new(GnssTrace::default()),
         }
     }
 
     /// Publishes the latest fix from the board's GNSS task.
     pub fn set_gnss_status(&self, status: Option<GnssStatus>) {
-        self.gnss.set(status);
+        self.gnss
+            .set(status.map(|status| (status, uptime_seconds())));
+    }
+
+    /// Records that `bytes` more arrived from the receiver.
+    pub fn note_gnss_bytes(&self, bytes: u32) {
+        let mut trace = self.gnss_trace.get();
+        trace.bytes = trace.bytes.saturating_add(bytes);
+        self.gnss_trace.set(trace);
+    }
+
+    /// Records how many satellites the receiver can see, across constellations.
+    pub fn note_gnss_visible(&self, satellites: u8) {
+        let mut trace = self.gnss_trace.get();
+        trace.visible = satellites;
+        trace.visible_at = Some(uptime_seconds());
+        self.gnss_trace.set(trace);
+    }
+
+    /// Records the raw NMEA fix type (2 for 2D, 3 for 3D).
+    pub fn note_gnss_fix_mode(&self, fix_type: u8) {
+        let mut trace = self.gnss_trace.get();
+        trace.fix_type = Some(fix_type);
+        trace.fix_type_at = Some(uptime_seconds());
+        self.gnss_trace.set(trace);
+    }
+
+    /// Records a complete sentence, and whether its checksum held.
+    pub fn note_gnss_sentence(&self, checksum_ok: bool, is_gga: bool) {
+        let mut trace = self.gnss_trace.get();
+        if checksum_ok {
+            trace.sentences = trace.sentences.saturating_add(1);
+            if is_gga {
+                trace.gga = trace.gga.saturating_add(1);
+            }
+            trace.last_at = Some(uptime_seconds());
+        } else {
+            trace.bad = trace.bad.saturating_add(1);
+        }
+        self.gnss_trace.set(trace);
     }
 }
 
@@ -71,7 +135,37 @@ impl Platform for NrfPlatform {
     }
 
     fn gnss_status(&self) -> Option<GnssStatus> {
-        self.gnss.get()
+        // A receiver that stops sending must not keep advertising its last
+        // position as if it were current.
+        let (status, captured_at) = self.gnss.get()?;
+        if uptime_seconds().saturating_sub(captured_at) > GNSS_FIX_MAX_AGE_SECONDS {
+            return None;
+        }
+        Some(status)
+    }
+
+    fn gnss_diagnostics(&self) -> Option<GnssDiagnostics> {
+        let trace = self.gnss_trace.get();
+        Some(GnssDiagnostics {
+            bytes: trace.bytes,
+            sentences: trace.sentences,
+            bad_checksums: trace.bad,
+            gga_sentences: trace.gga,
+            seconds_since_sentence: trace.last_at.map(|at| uptime_seconds().saturating_sub(at)),
+            satellites_in_view: trace
+                .visible_at
+                .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_VISIBLE_MAX_AGE_SECONDS)
+                .map(|_| trace.visible),
+            fix_mode: trace
+                .fix_type_at
+                .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_FIX_MODE_MAX_AGE_SECONDS)
+                .and_then(|_| trace.fix_type)
+                .and_then(|fix_type| match fix_type {
+                    2 => Some(GnssFixMode::TwoDimensional),
+                    3 => Some(GnssFixMode::ThreeDimensional),
+                    _ => None,
+                }),
+        })
     }
 
     fn memory_profile(&self) -> MemoryProfile {

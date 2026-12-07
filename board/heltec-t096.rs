@@ -26,7 +26,7 @@ use mcrs_repeater::{
     Repeater,
     app::config::AppConfig,
     platform::{
-        BoardRadio, GnssStatus, NoDisplay, RadioFrontend,
+        BoardRadio, GnssStatus, NoDisplay, Platform, RadioFrontend,
         led::{GpioLed, PinState},
     },
 };
@@ -84,10 +84,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     reset.set_high();
 
     // UC6580: VGNSS_Ctrl (P0.06) is active low, GNSS_RST (P1.14) is active low.
+    // The rail is already up, so enable the receiver first and only then release
+    // reset, which is the order the vendor firmware uses.
+    Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
     let mut gnss_reset = Output::new(p.P1_14, Level::Low, OutputDrive::Standard);
     Timer::after_millis(100).await;
     gnss_reset.set_high();
-    Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
     gnss_reset.persist();
 
     // Heltec's HT-n5262G application VID/PID.
@@ -221,10 +223,15 @@ impl RadioFrontend for T096Frontend {
 }
 
 /// Reads NMEA from the UC6580 and publishes each fix to the platform.
+/// A constellation's count is dropped if it has not reported for this long.
+const GNSS_VIEW_WINDOW_SECONDS: u32 = 60;
+
 async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
     let mut chunk = [0u8; 64];
     let mut line = [0u8; mcrs_nrf::gnss::MAX_SENTENCE_LEN];
     let mut len = 0;
+    // Each constellation reports its own satellite count, so they are summed.
+    let mut view_by_talker: [([u8; 2], u8, u32); 6] = [(*b"--", 0, 0); 6];
     loop {
         // Sentences arrive in bursts, so read short and don't let a quiet line
         // park the task. A read that times out only costs a partial sentence.
@@ -235,10 +242,46 @@ async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
             Timer::after_millis(20).await;
             continue;
         }
+        platform.note_gnss_bytes(chunk.len() as u32);
         for &byte in &chunk {
             match byte {
                 b'\n' => {
-                    if let Some(fix) = mcrs_nrf::gnss::parse_gga(&line[..len]) {
+                    let sentence = &line[..len];
+                    if sentence.first() == Some(&b'$') {
+                        let checksum_ok = mcrs_nrf::gnss::sentence_payload(sentence).is_some();
+                        let is_gga = sentence.get(3..6) == Some(b"GGA");
+                        platform.note_gnss_sentence(checksum_ok, checksum_ok && is_gga);
+                        if checksum_ok && let Some(view) = mcrs_nrf::gnss::parse_gsv(sentence) {
+                            let now = platform.now_seconds();
+                            let talker = [sentence[1], sentence[2]];
+                            let slot = view_by_talker
+                                .iter()
+                                .position(|entry| entry.0 == talker)
+                                // An unused slot still carries its placeholder
+                                // talker, so it is free before it is ever stale.
+                                .or_else(|| {
+                                    view_by_talker.iter().position(|entry| entry.0 == *b"--")
+                                })
+                                .or_else(|| {
+                                    view_by_talker.iter().position(|entry| {
+                                        now.saturating_sub(entry.2) > GNSS_VIEW_WINDOW_SECONDS
+                                    })
+                                })
+                                .unwrap_or(0);
+                            view_by_talker[slot] = (talker, view, now);
+                            let total = view_by_talker
+                                .iter()
+                                .filter(|entry| {
+                                    now.saturating_sub(entry.2) <= GNSS_VIEW_WINDOW_SECONDS
+                                })
+                                .fold(0u8, |total, entry| total.saturating_add(entry.1));
+                            platform.note_gnss_visible(total);
+                        }
+                        if checksum_ok && let Some(fix_type) = mcrs_nrf::gnss::parse_gsa(sentence) {
+                            platform.note_gnss_fix_mode(fix_type);
+                        }
+                    }
+                    if let Some(fix) = mcrs_nrf::gnss::parse_gga(sentence) {
                         platform.set_gnss_status(Some(GnssStatus {
                             latitude_microdegrees: fix.latitude_microdegrees,
                             longitude_microdegrees: fix.longitude_microdegrees,

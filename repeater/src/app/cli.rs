@@ -7,7 +7,7 @@ use crate::{
         remote::ReplyRoute,
     },
     platform::{
-        OtaStatus, Platform, Storage,
+        GnssFixMode, OtaStatus, Platform, Storage,
         sensors::{CHANNEL_SELF, SensorValue},
     },
 };
@@ -1070,17 +1070,55 @@ async fn handle_command<P: Platform, S: Storage>(
         }
         "status" => status_text(context),
         "board" => String::from(context.platform.model()),
-        "gps" => match context.platform.gnss_status() {
-            Some(fix) if fix.quality > 0 => format!(
-                "GPS: lat={} lon={} sats={} quality={}",
-                format_optional_coordinate(Some(fix.latitude_microdegrees)),
-                format_optional_coordinate(Some(fix.longitude_microdegrees)),
-                fix.satellites,
-                fix.quality
-            ),
-            Some(fix) => format!("GPS: no fix, sats={}", fix.satellites),
-            None => String::from("GPS: no receiver"),
-        },
+        "gps" => {
+            let diagnostics = context.platform.gnss_diagnostics();
+            let fix = match context.platform.gnss_status() {
+                Some(fix) if fix.quality > 0 => {
+                    // The receiver's own GSA fix type is authoritative; the
+                    // satellite count is only a fallback for receivers that do
+                    // not send GSA.
+                    let level = match diagnostics.and_then(|diagnostics| diagnostics.fix_mode) {
+                        Some(GnssFixMode::ThreeDimensional) => "3D",
+                        Some(GnssFixMode::TwoDimensional) => "2D",
+                        None if fix.satellites >= 4 => "3D",
+                        None if fix.satellites == 3 => "2D",
+                        None => "",
+                    };
+                    let label = if level.is_empty() {
+                        String::from("GPS: fix")
+                    } else {
+                        format!("GPS: {level} fix")
+                    };
+                    format!(
+                        "{label}, lat={} lon={} sats={}",
+                        format_optional_coordinate(Some(fix.latitude_microdegrees)),
+                        format_optional_coordinate(Some(fix.longitude_microdegrees)),
+                        fix.satellites
+                    )
+                }
+                _ => String::from("GPS: no fix"),
+            };
+            // Say what the receiver has actually sent, so a quiet receiver is
+            // not mistaken for one that is trying to fix.
+            match diagnostics {
+                Some(diagnostics) => format!(
+                    "{fix}; nmea {}B {} ok {} bad {} gga, view {}, last {}",
+                    diagnostics.bytes,
+                    diagnostics.sentences,
+                    diagnostics.bad_checksums,
+                    diagnostics.gga_sentences,
+                    match diagnostics.satellites_in_view {
+                        Some(count) => format!("{count}"),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.seconds_since_sentence {
+                        Some(seconds) => format!("{seconds}s ago"),
+                        None => String::from("never"),
+                    }
+                ),
+                None => fix,
+            }
+        }
         "ver" | "version" => String::from(FIRMWARE_VERSION),
         _ => String::from("CLI: unknown command; use help"),
     };

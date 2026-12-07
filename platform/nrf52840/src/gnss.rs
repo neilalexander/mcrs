@@ -16,13 +16,47 @@ pub struct Fix {
     pub quality: u8,
 }
 
-/// Decodes a `$..GGA` sentence into a fix.
+/// Decodes the satellite count in view from a `$..GSV` sentence.
 ///
-/// Returns `None` when the checksum is wrong or the sentence is truncated.
-/// A receiver that is still searching reports quality 0 with no position; that
-/// is returned so callers can tell "no fix yet" from "no receiver", and they
-/// must check `quality` before using the position.
-pub fn parse_gga(line: &[u8]) -> Option<Fix> {
+/// Each constellation reports its own total, so the caller sees one number per
+/// sentence rather than a fleet-wide count.
+pub fn parse_gsv(line: &[u8]) -> Option<u8> {
+    let fields = checked_fields(line)?;
+    if fields.get(2..5) != Some(b"GSV") {
+        return None;
+    }
+    let mut fields = fields.split(|&byte| byte == b',').skip(1);
+    let _messages = fields.next()?;
+    let _number = fields.next()?;
+    parse_u8(fields.next()?)
+}
+
+/// Decodes the fix type from a `$..GSA` sentence.
+///
+/// Returns the raw NMEA value: 1 is no fix, 2 is a 2D fix and 3 is a 3D fix.
+/// The receiver decides this from its own solution, which is more reliable than
+/// inferring it from a satellite count.
+pub fn parse_gsa(line: &[u8]) -> Option<u8> {
+    let fields = checked_fields(line)?;
+    if fields.get(2..5) != Some(b"GSA") {
+        return None;
+    }
+    let mut fields = fields.split(|&byte| byte == b',').skip(1);
+    let _mode = fields.next()?;
+    parse_u8(fields.next()?)
+}
+
+/// Returns the payload when the framing and checksum are valid.
+///
+/// Diagnostics use this to count good and bad sentences without decoding them.
+pub fn sentence_payload(line: &[u8]) -> Option<&[u8]> {
+    checked_fields(line)
+}
+
+/// Strips the framing, verifies the checksum and returns the payload.
+///
+/// Both decoders share this so they agree on what counts as a valid sentence.
+fn checked_fields(line: &[u8]) -> Option<&[u8]> {
     let line = trim_line_ending(line);
     let body = line.strip_prefix(b"$")?;
     let star = body.iter().position(|&byte| byte == b'*')?;
@@ -35,12 +69,23 @@ pub fn parse_gga(line: &[u8]) -> Option<Fix> {
     if actual != expected {
         return None;
     }
+    Some(payload)
+}
+
+/// Decodes a `$..GGA` sentence into a fix.
+///
+/// Returns `None` when the checksum is wrong or the sentence is truncated.
+/// A receiver that is still searching reports quality 0 with no position; that
+/// is returned so callers can tell "no fix yet" from "no receiver", and they
+/// must check `quality` before using the position.
+pub fn parse_gga(line: &[u8]) -> Option<Fix> {
+    let fields = checked_fields(line)?;
     // The talker ID varies ($GNGGA, $GPGGA), so only the sentence type is fixed.
-    if payload.get(2..5) != Some(b"GGA") {
+    if fields.get(2..5) != Some(b"GGA") {
         return None;
     }
 
-    let mut fields = payload.split(|&byte| byte == b',');
+    let mut fields = fields.split(|&byte| byte == b',');
     let _sentence = fields.next()?;
     let _time = fields.next()?;
     let latitude = fields.next()?;
@@ -169,6 +214,52 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_three_dimensional_fix() {
+        assert_eq!(
+            parse_gsa(b"$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39"),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn parses_a_two_dimensional_fix() {
+        assert_eq!(
+            parse_gsa(b"$GPGSA,A,2,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*38"),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn parses_satellites_in_view() {
+        let view =
+            parse_gsv(b"$GPGSV,3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,00*74");
+        assert_eq!(view, Some(11));
+    }
+
+    #[test]
+    fn parses_rmc_time_and_date() {
+        let utc = parse_rmc(b"$GNRMC,005519.00,A,5436.1234,N,00112.3456,W,0.0,,090826,,,A*77")
+            .expect("sentence");
+        assert_eq!(
+            utc,
+            Utc {
+                year: 2026,
+                month: 8,
+                day: 9,
+                hour: 0,
+                minute: 55,
+                second: 19
+            }
+        );
+        assert_eq!(unix_seconds(utc), Some(1_786_236_919));
+    }
+
+    #[test]
+    fn rejects_rmc_without_a_fix() {
+        assert!(parse_rmc(b"$GNRMC,005519.00,V,,,,,,,090826,,,N,V*14").is_none());
+    }
+
+    #[test]
     fn accepts_empty_quality_and_satellites() {
         let fix = parse_gga(b"$GNGGA,005520.00,,,,,0,,,,,,,*78").expect("sentence");
         assert_eq!(fix.quality, 0);
@@ -197,4 +288,84 @@ mod tests {
             parse_gga(b"$GNRMC,121212.00,A,5412.3456,N,00048.7654,W,0.0,,120626,,,A*6A").is_none()
         );
     }
+}
+
+/// UTC date and time decoded from an RMC sentence.
+///
+/// NMEA already reports UTC, so no leap-second correction is involved; only the
+/// two-digit year needs a century, which is read as 20xx.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Utc {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// Decodes a `$..RMC` sentence into UTC, but only when it reports an active fix.
+///
+/// A receiver without a fix sends status `V` and a date it has not verified, so
+/// returning `None` there keeps callers from setting the clock from a stale
+/// value.
+pub fn parse_rmc(line: &[u8]) -> Option<Utc> {
+    let fields = checked_fields(line)?;
+    if fields.get(2..5) != Some(b"RMC") {
+        return None;
+    }
+    let mut fields = fields.split(|&byte| byte == b',').skip(1);
+    let time = fields.next()?;
+    if !matches!(fields.next()?, b"A") {
+        return None;
+    }
+    let _latitude = fields.next()?;
+    let _north_south = fields.next()?;
+    let _longitude = fields.next()?;
+    let _east_west = fields.next()?;
+    let _speed = fields.next()?;
+    let _course = fields.next()?;
+    let date = fields.next()?;
+    if time.len() < 6 || date.len() < 6 {
+        return None;
+    }
+    let utc = Utc {
+        year: 2000 + parse_u8(&date[4..6])? as u16,
+        month: parse_u8(&date[2..4])?,
+        day: parse_u8(&date[0..2])?,
+        hour: parse_u8(&time[0..2])?,
+        minute: parse_u8(&time[2..4])?,
+        second: parse_u8(&time[4..6])?,
+    };
+    if !(1..=12).contains(&utc.month)
+        || !(1..=31).contains(&utc.day)
+        || utc.hour > 23
+        || utc.minute > 59
+        || utc.second > 59
+    {
+        return None;
+    }
+    Some(utc)
+}
+
+/// Seconds since the Unix epoch for a decoded UTC value.
+pub fn unix_seconds(utc: Utc) -> Option<u32> {
+    // Days since 1970-01-01 by the usual civil-calendar shift, which keeps the
+    // arithmetic exact for every date this parser can produce.
+    let year = utc.year as i32;
+    let month = utc.month as i32;
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = if shifted_year >= 0 {
+        shifted_year
+    } else {
+        shifted_year - 399
+    } / 400;
+    let year_of_era = shifted_year - era * 400;
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + utc.day as i32 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era as i64 * 146_097 + day_of_era as i64 - 719_468;
+    let seconds =
+        days * 86_400 + utc.hour as i64 * 3_600 + utc.minute as i64 * 60 + utc.second as i64;
+    u32::try_from(seconds).ok()
 }
