@@ -250,8 +250,12 @@ async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
                     if sentence.first() == Some(&b'$') {
                         let checksum_ok = mcrs_nrf::gnss::sentence_payload(sentence).is_some();
                         let is_gga = sentence.get(3..6) == Some(b"GGA");
+                        let is_gsv = sentence.get(3..6) == Some(b"GSV");
                         platform.note_gnss_sentence(checksum_ok, checksum_ok && is_gga);
-                        if checksum_ok && let Some(view) = mcrs_nrf::gnss::parse_gsv(sentence) {
+                        if is_gsv {
+                            platform.note_gnss_raw(sentence);
+                        }
+                        if checksum_ok && let Some(sky) = mcrs_nrf::gnss::parse_gsv(sentence) {
                             let now = platform.now_seconds();
                             let talker = [sentence[1], sentence[2]];
                             let slot = view_by_talker
@@ -268,17 +272,17 @@ async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
                                     })
                                 })
                                 .unwrap_or(0);
-                            view_by_talker[slot] = (talker, view, now);
+                            view_by_talker[slot] = (talker, sky.satellites, now);
                             let total = view_by_talker
                                 .iter()
                                 .filter(|entry| {
                                     now.saturating_sub(entry.2) <= GNSS_VIEW_WINDOW_SECONDS
                                 })
                                 .fold(0u8, |total, entry| total.saturating_add(entry.1));
-                            platform.note_gnss_visible(total);
+                            platform.note_gnss_visible(total, sky.best_cno);
                         }
-                        if checksum_ok && let Some(fix_type) = mcrs_nrf::gnss::parse_gsa(sentence) {
-                            platform.note_gnss_fix_mode(fix_type);
+                        if checksum_ok && let Some(quality) = mcrs_nrf::gnss::parse_gsa(sentence) {
+                            platform.note_gnss_fix_mode(quality.fix_type, quality.hdop_centi);
                         }
                     }
                     if let Some(utc) = mcrs_nrf::gnss::parse_rmc(sentence) {

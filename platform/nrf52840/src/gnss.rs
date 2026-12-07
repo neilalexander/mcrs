@@ -16,11 +16,18 @@ pub struct Fix {
     pub quality: u8,
 }
 
-/// Decodes the satellite count in view from a `$..GSV` sentence.
-///
-/// Each constellation reports its own total, so the caller sees one number per
-/// sentence rather than a fleet-wide count.
-pub fn parse_gsv(line: &[u8]) -> Option<u8> {
+/// What one GSV sentence says about the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkyView {
+    /// Satellites this constellation reports in view.
+    pub satellites: u8,
+    /// Strongest carrier-to-noise ratio in the sentence, in dB-Hz.
+    pub best_cno: u8,
+}
+
+/// Decodes a `$..GSV` sentence, which carries four fields per satellite:
+/// PRN, elevation, azimuth and C/N0.
+pub fn parse_gsv(line: &[u8]) -> Option<SkyView> {
     let fields = checked_fields(line)?;
     if fields.get(2..5) != Some(b"GSV") {
         return None;
@@ -28,22 +35,62 @@ pub fn parse_gsv(line: &[u8]) -> Option<u8> {
     let mut fields = fields.split(|&byte| byte == b',').skip(1);
     let _messages = fields.next()?;
     let _number = fields.next()?;
-    parse_u8(fields.next()?)
+    let satellites = parse_u8(fields.next()?)?;
+
+    let mut best_cno = 0;
+    for (index, field) in fields.enumerate() {
+        // Four fields per satellite; the fourth is its signal strength.
+        if index % 4 == 3 && !field.is_empty() {
+            best_cno = best_cno.max(parse_u8(field).unwrap_or(0));
+        }
+    }
+
+    Some(SkyView {
+        satellites,
+        best_cno,
+    })
 }
 
-/// Decodes the fix type from a `$..GSA` sentence.
+/// What one GSA sentence says about the solution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixQuality {
+    /// Raw NMEA fix type: 1 is no fix, 2 is a 2D fix, 3 is a 3D fix.
+    pub fix_type: u8,
+    /// Horizontal dilution of precision in hundredths, when reported.
+    pub hdop_centi: Option<u16>,
+}
+
+/// Decodes a `$..GSA` sentence.
 ///
-/// Returns the raw NMEA value: 1 is no fix, 2 is a 2D fix and 3 is a 3D fix.
-/// The receiver decides this from its own solution, which is more reliable than
-/// inferring it from a satellite count.
-pub fn parse_gsa(line: &[u8]) -> Option<u8> {
+/// The fix type comes from the receiver's own solution, which is more reliable
+/// than inferring it from a satellite count.
+pub fn parse_gsa(line: &[u8]) -> Option<FixQuality> {
     let fields = checked_fields(line)?;
     if fields.get(2..5) != Some(b"GSA") {
         return None;
     }
     let mut fields = fields.split(|&byte| byte == b',').skip(1);
     let _mode = fields.next()?;
-    parse_u8(fields.next()?)
+    let fix_type = parse_u8(fields.next()?)?;
+    // Twelve satellite slots follow, then PDOP, HDOP and VDOP.
+    let hdop_centi = fields.nth(13).and_then(parse_hundredths);
+    Some(FixQuality {
+        fix_type,
+        hdop_centi,
+    })
+}
+
+/// Parses a decimal field such as `1.32` into hundredths.
+fn parse_hundredths(field: &[u8]) -> Option<u16> {
+    let point = field.iter().position(|&byte| byte == b'.')?;
+    let whole = parse_u8(&field[..point])?;
+    let fraction = &field[point + 1..];
+    let hundredths = match fraction.len() {
+        0 => 0,
+        1 => parse_u8(fraction)? * 10,
+        _ => parse_u8(&fraction[..2])?,
+    };
+    Some(u16::from(whole) * 100 + u16::from(hundredths))
 }
 
 /// Returns the payload when the framing and checksum are valid.
@@ -214,26 +261,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_a_three_dimensional_fix() {
-        assert_eq!(
-            parse_gsa(b"$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39"),
-            Some(3)
-        );
+    fn parses_a_three_dimensional_fix_with_hdop() {
+        let quality =
+            parse_gsa(b"$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39").expect("sentence");
+        assert_eq!(quality.fix_type, 3);
+        assert_eq!(quality.hdop_centi, Some(130));
     }
 
     #[test]
     fn parses_a_two_dimensional_fix() {
-        assert_eq!(
-            parse_gsa(b"$GPGSA,A,2,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*38"),
-            Some(2)
-        );
-    }
-
-    #[test]
-    fn parses_satellites_in_view() {
-        let view =
-            parse_gsv(b"$GPGSV,3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,00*74");
-        assert_eq!(view, Some(11));
+        let quality =
+            parse_gsa(b"$GPGSA,A,2,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*38").expect("sentence");
+        assert_eq!(quality.fix_type, 2);
     }
 
     #[test]

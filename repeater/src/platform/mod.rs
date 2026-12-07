@@ -66,6 +66,9 @@ pub enum GnssFixMode {
     ThreeDimensional,
 }
 
+/// Longest GNSS sentence kept for inspection.
+pub const GNSS_RAW_LEN: usize = 96;
+
 /// Counters describing what the GNSS receiver has actually sent, so a quiet
 /// receiver can be told apart from one that is talking but cannot fix.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,6 +84,11 @@ pub struct GnssDiagnostics {
     pub satellites_in_view: Option<u8>,
     /// The dimensional level of the solution, as the receiver reports it.
     pub fix_mode: Option<GnssFixMode>,
+    /// Strongest carrier-to-noise ratio seen recently, in dB-Hz. Roughly, under
+    /// 25 dB-Hz nothing is usable, over 35 is a healthy signal.
+    pub best_cno: Option<u8>,
+    /// Dilution of precision in hundredths: 130 is HDOP 1.30.
+    pub hdop_centi: Option<u16>,
 }
 
 /// A position from the board's GNSS receiver.
@@ -105,6 +113,11 @@ pub trait Platform {
     /// The latest GNSS fix, for boards that have a receiver. Positions from
     /// here take precedence over the configured identity location in adverts.
     fn gnss_status(&self) -> Option<GnssStatus> {
+        None
+    }
+
+    /// The most recent GSV sentence, for checking a receiver's field layout.
+    fn gnss_raw_sentence(&self) -> Option<([u8; GNSS_RAW_LEN], usize)> {
         None
     }
 

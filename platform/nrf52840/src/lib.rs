@@ -35,6 +35,8 @@ struct GnssTrace {
     visible_at: Option<u32>,
     fix_type: Option<u8>,
     fix_type_at: Option<u32>,
+    best_cno: u8,
+    hdop_centi: Option<u16>,
 }
 mod littlefs;
 pub mod sensors;
@@ -62,6 +64,7 @@ pub struct NrfPlatform {
     /// The board's GNSS task writes the latest fix here.
     gnss: Cell<Option<(GnssStatus, u32)>>,
     gnss_trace: Cell<GnssTrace>,
+    last_gsv: Cell<([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize)>,
 }
 
 impl NrfPlatform {
@@ -79,6 +82,7 @@ impl NrfPlatform {
             wall_clock_offset: Cell::new(0),
             gnss: Cell::new(None),
             gnss_trace: Cell::new(GnssTrace::default()),
+            last_gsv: Cell::new(([0u8; mcrs_repeater::platform::GNSS_RAW_LEN], 0)),
         }
     }
 
@@ -95,18 +99,34 @@ impl NrfPlatform {
         self.gnss_trace.set(trace);
     }
 
-    /// Records how many satellites the receiver can see, across constellations.
-    pub fn note_gnss_visible(&self, satellites: u8) {
+    /// Keeps the most recent GSV sentence, so its raw fields can be inspected.
+    pub fn note_gnss_raw(&self, sentence: &[u8]) {
+        let mut buffer = [0u8; mcrs_repeater::platform::GNSS_RAW_LEN];
+        let len = sentence.len().min(buffer.len());
+        buffer[..len].copy_from_slice(&sentence[..len]);
+        self.last_gsv.set((buffer, len));
+    }
+
+    /// The most recent GSV sentence, as received.
+    pub fn gnss_raw(&self) -> ([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize) {
+        self.last_gsv.get()
+    }
+
+    /// Records how many satellites the receiver can see, across constellations,
+    /// and the strongest signal among them.
+    pub fn note_gnss_visible(&self, satellites: u8, best_cno: u8) {
         let mut trace = self.gnss_trace.get();
         trace.visible = satellites;
+        trace.best_cno = trace.best_cno.max(best_cno);
         trace.visible_at = Some(uptime_seconds());
         self.gnss_trace.set(trace);
     }
 
-    /// Records the raw NMEA fix type (2 for 2D, 3 for 3D).
-    pub fn note_gnss_fix_mode(&self, fix_type: u8) {
+    /// Records the raw NMEA fix type (2 for 2D, 3 for 3D) and its HDOP.
+    pub fn note_gnss_fix_mode(&self, fix_type: u8, hdop_centi: Option<u16>) {
         let mut trace = self.gnss_trace.get();
         trace.fix_type = Some(fix_type);
+        trace.hdop_centi = hdop_centi;
         trace.fix_type_at = Some(uptime_seconds());
         self.gnss_trace.set(trace);
     }
@@ -144,6 +164,11 @@ impl Platform for NrfPlatform {
         Some(status)
     }
 
+    fn gnss_raw_sentence(&self) -> Option<([u8; mcrs_repeater::platform::GNSS_RAW_LEN], usize)> {
+        let (buffer, len) = self.last_gsv.get();
+        (len > 0).then_some((buffer, len))
+    }
+
     fn gnss_diagnostics(&self) -> Option<GnssDiagnostics> {
         let trace = self.gnss_trace.get();
         Some(GnssDiagnostics {
@@ -156,6 +181,14 @@ impl Platform for NrfPlatform {
                 .visible_at
                 .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_VISIBLE_MAX_AGE_SECONDS)
                 .map(|_| trace.visible),
+            best_cno: trace
+                .visible_at
+                .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_VISIBLE_MAX_AGE_SECONDS)
+                .map(|_| trace.best_cno),
+            hdop_centi: trace
+                .fix_type_at
+                .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_FIX_MODE_MAX_AGE_SECONDS)
+                .and_then(|_| trace.hdop_centi),
             fix_mode: trace
                 .fix_type_at
                 .filter(|at| uptime_seconds().saturating_sub(*at) <= GNSS_FIX_MODE_MAX_AGE_SECONDS)

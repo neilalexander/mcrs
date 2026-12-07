@@ -1102,13 +1102,21 @@ async fn handle_command<P: Platform, S: Storage>(
             // not mistaken for one that is trying to fix.
             match diagnostics {
                 Some(diagnostics) => format!(
-                    "{fix}; nmea {}B {} ok {} bad {} gga, view {}, last {}",
+                    "{fix}; nmea {}B {} ok {} bad {} gga, view {} cno {} hdop {}, last {}",
                     diagnostics.bytes,
                     diagnostics.sentences,
                     diagnostics.bad_checksums,
                     diagnostics.gga_sentences,
                     match diagnostics.satellites_in_view {
                         Some(count) => format!("{count}"),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.best_cno {
+                        Some(cno) => format!("{cno}"),
+                        None => String::from("?"),
+                    },
+                    match diagnostics.hdop_centi {
+                        Some(hdop) => format!("{}.{:02}", hdop / 100, hdop % 100),
                         None => String::from("?"),
                     },
                     match diagnostics.seconds_since_sentence {
@@ -1119,6 +1127,10 @@ async fn handle_command<P: Platform, S: Storage>(
                 None => fix,
             }
         }
+        "gps.raw" => match context.platform.gnss_raw_sentence() {
+            Some((buffer, len)) => String::from_utf8_lossy(&buffer[..len]).into_owned(),
+            None => String::from("GPS: no GSV sentence received"),
+        },
         "ver" | "version" => String::from(FIRMWARE_VERSION),
         _ => String::from("CLI: unknown command; use help"),
     };
