@@ -7,7 +7,7 @@ MEMORY
 
      They were extracted from the Arduino IDE plugin linked indirectly at https://wiki.seeedstudio.com/XIAO_BLE/
   */
-  /* A board may override the S140 7.3.0 default (RAK4631 uses 6.1.1). */
+  /* Boards with S140 6.1.1 override the default origin at link time. */
   FLASH (rx)     : ORIGIN = DEFINED(__application_origin) ? __application_origin : 0x27000,
                    LENGTH = 0xED000 - (DEFINED(__application_origin) ? __application_origin : 0x27000)
 
@@ -18,7 +18,8 @@ MEMORY
      The filesystem in src/littlefs.rs, which gets its bounds from here. The bootloader
      keeps these pages through firmware updates
   */
-  LITTLEFS       : ORIGIN = 0xED000, LENGTH = 0xF4000 - 0xED000
+  LITTLEFS       : ORIGIN = 0xED000,
+                   LENGTH = (DEFINED(__littlefs_limit) ? __littlefs_limit : 0xF4000) - 0xED000
 
   /* The bootloader and its settings, up to the end of the flash */
   BOOTLOADER     : ORIGIN = 0xF4000, LENGTH = 0x100000 - 0xF4000

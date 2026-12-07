@@ -1,7 +1,7 @@
 //! Battery sensing with board-specific scaling and an optional divider-enable pin.
 use embassy_nrf::{
     Peri,
-    gpio::Output,
+    gpio::{Level, Output},
     interrupt, peripherals,
     saadc::{self, AnyInput, ChannelConfig, Gain, Saadc},
 };
@@ -15,6 +15,7 @@ pub struct BatteryConfig {
     /// Battery voltage corresponding to ADC full scale, including calibration.
     pub full_scale_battery_uv: u32,
     pub settle_ms: u64,
+    pub divider_active_high: bool,
 }
 
 impl BatteryConfig {
@@ -24,6 +25,7 @@ impl BatteryConfig {
             gain: Gain::Gain1_6,
             full_scale_battery_uv: 6_160_530,
             settle_ms: 0,
+            divider_active_high: false,
         }
     }
 
@@ -33,6 +35,17 @@ impl BatteryConfig {
             gain: Gain::Gain1_5,
             full_scale_battery_uv: 9_000_000,
             settle_ms: 50,
+            divider_active_high: false,
+        }
+    }
+
+    /// Matches MeshCore's T096 3 V ADC range and 4.9:1 divider.
+    pub const fn heltec_t096() -> Self {
+        Self {
+            gain: Gain::Gain1_5,
+            full_scale_battery_uv: 14_700_000,
+            settle_ms: 10,
+            divider_active_high: true,
         }
     }
 }
@@ -74,7 +87,7 @@ where
 
     pub fn shutdown(&mut self) {
         if let Some(enable) = &mut self.enable {
-            enable.set_high();
+            enable.set_level(Level::from(!self.config.divider_active_high));
         }
     }
 
@@ -125,7 +138,7 @@ where
 {
     async fn millivolts(&mut self) -> Option<u16> {
         if let Some(enable) = &mut self.enable {
-            enable.set_low();
+            enable.set_level(Level::from(self.config.divider_active_high));
         }
         let reading = self.sample().await;
         self.shutdown();

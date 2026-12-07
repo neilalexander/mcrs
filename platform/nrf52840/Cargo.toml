@@ -63,5 +63,9 @@ path = "../../board/xiao-nrf52840.rs"
 name = "mcrs-solar-p1"
 path = "../../board/solar-p1.rs"
 
+[[bin]]
+name = "mcrs-heltec-t096"
+path = "../../board/heltec-t096.rs"
+
 [workspace]
 resolver = "3"

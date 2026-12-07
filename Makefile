@@ -44,13 +44,13 @@ endif
 heltec-v3-build:
 	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_v3 $(MQTT_FEATURE)
 
-NRF_BOARDS := rak4631 solar-p1 xiao-nrf52840
+NRF_BOARDS := rak4631 solar-p1 xiao-nrf52840 heltec-t096
 .PHONY: $(addsuffix -build,$(NRF_BOARDS)) $(addsuffix -uf2,$(NRF_BOARDS))
 
 $(addsuffix -build,$(NRF_BOARDS)): %-build:
 	cd platform/nrf52840 && cargo build --release --locked --bin mcrs-$*
 
-rak4631-uf2: UF2_BASE := 0x26000
+rak4631-uf2 heltec-t096-uf2: UF2_BASE := 0x26000
 solar-p1-uf2 xiao-nrf52840-uf2: UF2_BASE := 0x27000
 
 $(addsuffix -uf2,$(NRF_BOARDS)): %-uf2: %-build | $(DIST_DIR)
