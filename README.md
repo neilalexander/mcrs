@@ -39,8 +39,7 @@ MCRS supports the following features:
   * Automatic NTP clock sync in STA mode every hour, avoiding the need for manual clock sync.
   * Telnet CLI access with `wifi.telnet = true` in STA mode, for easier remote management on trusted networks.
 * Hardware shortcut for sending zero-hop adverts by pressing-and-holding the `PRG`/`USER` button.
-* Optional MQTT packet reporting to up to three brokers over Wi-Fi. This is only
-  present in firmware compiled with the Cargo feature `mqtt`.
+* Optional MQTT packet reporting to up to three brokers over Wi-Fi on Heltec v3/v4/WSL3.
 
 Note: The storage format is different to the official MeshCore firmware, so a repeater that is switched to this firmware will come up with a fresh configuration and will need to be reconfigured. The default admin password is `meshcore`.
 
@@ -53,70 +52,10 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Heltec v3: Tested, working.
 * Heltec v4: Tested on v4.3, working, but other board revisions untested.
 * Heltec WSL3: Untested.
+* Heltec T096: Tested, working.
 * Seeed Solar P1: Tested, working.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.
-
-### Building
-
-For Heltec, install the ESP Rust toolchain:
-
-```sh
-cargo install espup --locked
-espup install --targets esp32s3
-source "$HOME/export-esp.sh"
-```
-
-Source `$HOME/export-esp.sh` in each new shell before using `cargo +esp ...`, or add it to your shell profile.
-
-Install the flashing/image tool:
-
-```sh
-cargo install espflash --locked
-```
-
-#### Examples
-
-To run all `protocol` and `repeater` tests:
-
-```sh
-cargo test
-```
-
-Building the Heltec v3 firmware:
-
-```sh
-cd platform/esp32
-cargo +esp build --release --bin mcrs-heltec_v3
-```
-
-Building and flashing the Heltec v3 firmware:
-
-```sh
-cd platform/esp32
-cargo +esp run --release --bin mcrs-heltec_v3
-```
-
-For Heltec v4 and WSL3, use the corresponding `heltec-v4-*` and `heltec-wsl3-*` Make targets.
-
-The `*-bins` targets and GitHub Actions workflow produce two images:
-
-- `*-upgrade.bin`: application-only image to upload through the OTA update page.
-- `*-merged.bin`: bootloader, partition table and application for initial USB/serial
-  installation at flash address `0x0`.
-
-Use `make heltec-v3-upgrade-bin` or `make heltec-v3-full-bin` to generate just one
-image type. Both are written to `dist/`.
-
-The standard `make *-build`, `make *-flash`, and `make *-bins` targets build
-firmware without MQTT. Set `MQTT=1` to include it in any board build, flash, or
-binary target; for example:
-
-```sh
-make MQTT=1 heltec-v3-build
-make MQTT=1 heltec-v3-flash
-make MQTT=1 heltec-v3-bins
-```
 
 ### Importing an existing identity
 
@@ -131,32 +70,7 @@ The running identity changes on reboot.
 
 ### Configuration
 
-Standard MeshCore remote management can be used to configure various settings as normal.
-The default remote management password is `meshcore` and can be changed in the normal
-way.
-
-Additionally, the CLI can be accessed over the USB serial console (where available), as
-well as optionally via Telnet over Wi-Fi. Many of the remote management commands are
-the same as the official firmware.
-
-Many configuration options can be returned to their default value using `unset`
-instead of `set`.
-
-Wi-Fi can be configured from the serial CLI:
-
-```text
-set wifi.ssid MyWiFi
-set wifi.pass my-passphrase
-set wifi.telnet true/false
-reboot
-```
-
-When configured, the firmware joins that Wi-Fi network. When connected to Wi-Fi,
-clock sync using the `pool.ntp.org` NTP pool enabled automatically.
-
-When `wifi.telnet` is enabled, station mode exposes the privileged CLI on TCP
-port 23. This interface has the same authority as the serial CLI and has no
-additional authentication, so only enable it on a trusted network.
+See [CONFIG.md](CONFIG.md) for more information on configuring an MCRS repeater.
 
 ### OTA updates
 
@@ -172,64 +86,6 @@ configured, the repeater will instead start its own Wi-Fi access point and assig
 itself the IP address `192.168.4.1/24`.
 
 On the nRF52840 boards, `ota start` reboots into the bootloader ([Adafruit_nRF52_Bootloader_OTAFIX](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX)) in OTA mode where the Nordic DFU app may be used to upload a `.zip` image.
-
-### Optional MQTT
-
-MQTT support, including all `mqtt.*` settings and commands, only exists in a
-firmware image built with the `mqtt` feature. On other builds those settings and
-commands are unavailable. MQTT also requires Wi-Fi station mode to be configured.
-
-On an MQTT-enabled build, configure brokers 1–3 on the local CLI, then restart
-MQTT:
-
-```text
-set mqtt.1.host mqtt.example.net
-set mqtt.1.port 1883
-set mqtt.1.username repeater
-set mqtt.1.password secret
-set mqtt.1.iata XXX
-set mqtt.1.topic.root meshcore/{IATA}/{PUBLIC_KEY}/packets
-mqtt restart
-```
-
-Repeat with `mqtt.2.*` and `mqtt.3.*` for additional brokers. Empty hosts disable
-unused entries. Use `get mqtt.<number>.<key>` to inspect settings. Use `unset mqtt.1`
-(or `.2`/`.3`) to clear all settings for one broker and restart MQTT. Use
-`mqtt status` to show whether each broker is disabled, disconnected, connecting,
-or connected.
-
-The host setting also accepts broker URLs:
-
-| Host value | Transport | Default port |
-| --- | --- | --- |
-| `mqtt.example.net` | MQTT over TCP, using `mqtt.N.port` | 1883 |
-| `mqtt://mqtt.example.net` | MQTT over TCP | 1883 |
-| `mqtts://mqtt.example.net` | MQTT over TLS | 8883 |
-| `ws://mqtt.example.net/mqtt` | MQTT over WebSocket | 80 |
-| `wss://mqtt.example.net/mqtt` | MQTT over secure WebSocket | 443 |
-
-`http://` and `https://` are aliases for `ws://` and `wss://`. URLs can include
-a custom port and path, such as `wss://mqtt.example.net:8443/custom/path`.
-WebSocket paths default to `/mqtt`. The separate `mqtt.N.port` setting applies
-only to bare hostnames.
-
-For example:
-
-```text
-set mqtt.1.host https://mqtt.example.net/mqtt
-mqtt restart
-```
-
-Secure connections require TLS 1.3. Certificates are not verified, so traffic is
-encrypted but the broker is not authenticated. No certificate setup is needed.
-
-For brokers using MeshCore device authentication (such as LetsMesh), enable
-it for that broker using its configured host:
-
-```text
-set mqtt.1.auth device
-mqtt restart
-```
 
 ### Fuzzing
 
