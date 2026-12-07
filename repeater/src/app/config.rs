@@ -134,6 +134,8 @@ pub struct RadioConfig {
     pub coding_rate: CodingRate,
     pub transmit_power_dbm: i32,
     pub rx_boost: bool,
+    pub fem_rx_gain: bool,
+    pub fem_tx_gain: bool,
 }
 
 /// A LoRa spreading factor, SF5 to SF12.
@@ -549,6 +551,8 @@ impl AppConfig {
             "usb.console" => self.console_enabled = defaults.console_enabled,
             "radio" => self.radio = defaults.radio,
             "radio.rxgain" => self.radio.rx_boost = defaults.radio.rx_boost,
+            "radio.fem.rxgain" => self.radio.fem_rx_gain = defaults.radio.fem_rx_gain,
+            "radio.fem.txgain" => self.radio.fem_tx_gain = defaults.radio.fem_tx_gain,
             "freq" => self.radio.receive_frequency_hz = defaults.radio.receive_frequency_hz,
             "tx" => self.radio.transmit_power_dbm = defaults.radio.transmit_power_dbm,
             "dutycycle" => self.duty_cycle_percent = defaults.duty_cycle_percent,
@@ -1025,6 +1029,8 @@ impl StoredAppConfig {
                 coding_rate: CodingRate::Cr4_5,
                 transmit_power_dbm: 0,
                 rx_boost: true,
+                fem_rx_gain: true,
+                fem_tx_gain: true,
             },
             regions: RegionMap::new(),
             region_capture: false,
@@ -1237,6 +1243,8 @@ fn decode_config_layer(
                 config.radio.coding_rate = CodingRate::from_denominator(value.parse().ok()?)?;
             }
             "radio.rxgain" => config.radio.rx_boost = value.parse::<bool>().ok()?,
+            "radio.fem.rxgain" => config.radio.fem_rx_gain = value.parse::<bool>().ok()?,
+            "radio.fem.txgain" => config.radio.fem_tx_gain = value.parse::<bool>().ok()?,
             "radio.tx_power_dbm" => {
                 config.radio.transmit_power_dbm = value.parse::<i32>().ok()?;
             }
@@ -1463,6 +1471,12 @@ fn encode_config_delta(config: &StoredAppConfig, defaults: &StoredAppConfig) -> 
     if config.radio.rx_boost != defaults.radio.rx_boost {
         let _ = writeln!(&mut out, "radio.rxgain={}", config.radio.rx_boost);
     }
+    if config.radio.fem_rx_gain != defaults.radio.fem_rx_gain {
+        let _ = writeln!(&mut out, "radio.fem.rxgain={}", config.radio.fem_rx_gain);
+    }
+    if config.radio.fem_tx_gain != defaults.radio.fem_tx_gain {
+        let _ = writeln!(&mut out, "radio.fem.txgain={}", config.radio.fem_tx_gain);
+    }
     if config.radio.transmit_power_dbm != defaults.radio.transmit_power_dbm {
         let _ = writeln!(
             &mut out,
@@ -1653,6 +1667,8 @@ fn encode_full_config_text_redacted(config: &StoredAppConfig, redact_secrets: bo
         config.radio.coding_rate.denominator()
     );
     let _ = writeln!(&mut out, "radio.rxgain={}", config.radio.rx_boost);
+    let _ = writeln!(&mut out, "radio.fem.rxgain={}", config.radio.fem_rx_gain);
+    let _ = writeln!(&mut out, "radio.fem.txgain={}", config.radio.fem_tx_gain);
     let _ = writeln!(
         &mut out,
         "radio.tx_power_dbm={}",
@@ -2885,6 +2901,26 @@ mod tests {
     }
 
     #[test]
+    fn fem_gain_settings_round_trip_and_reset_independently() {
+        let image = network_defaults("");
+        assert!(image.radio.fem_rx_gain && image.radio.fem_tx_gain);
+
+        let text = b"radio.fem.rxgain=false\nradio.fem.txgain=false\n";
+        let stored = decode_config_text(text, &image).unwrap();
+        let saved = encode_config_text(&stored);
+        let restored = decode_config_text(&saved, &image).unwrap();
+        assert_eq!(restored.radio, stored.radio);
+        assert!(!restored.radio.fem_rx_gain && !restored.radio.fem_tx_gain);
+
+        let mut app = AppConfig::from_stored(restored, "test");
+        app.unset("radio.fem.rxgain").unwrap();
+        assert!(app.radio().fem_rx_gain);
+        assert!(!app.radio().fem_tx_gain);
+        app.unset("radio.fem.txgain").unwrap();
+        assert!(app.radio().fem_tx_gain);
+    }
+
+    #[test]
     fn radio_settings_load_named_bandwidths_and_reject_others() {
         let radio = RadioConfig {
             receive_frequency_hz: 869_618_000,
@@ -2893,6 +2929,8 @@ mod tests {
             coding_rate: CodingRate::Cr4_8,
             transmit_power_dbm: 14,
             rx_boost: true,
+            fem_rx_gain: true,
+            fem_tx_gain: true,
         };
         let image = network_defaults("");
         assert_eq!(image.radio, radio);

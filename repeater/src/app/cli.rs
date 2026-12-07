@@ -755,6 +755,10 @@ async fn handle_command<P: Platform, S: Storage>(
         return Some(command_response(request, output));
     }
 
+    if let Some(output) = handle_fem_gain_command(command, context).await {
+        return Some(command_response(request, output));
+    }
+
     if let Some(seconds) = command.strip_prefix("time ").map(str::trim) {
         let output = handle_time_set_command(context, seconds, request);
         return Some(command_response(request, output));
@@ -1785,6 +1789,56 @@ fn parse_mqtt_setting(setting: &str) -> Option<(usize, &str)> {
     (index < super::config::MQTT_SERVER_COUNT).then_some((index, key))
 }
 
+async fn handle_fem_gain_command<P: Platform, S: Storage>(
+    command: &str,
+    context: &AppContext<P, S>,
+) -> Option<String> {
+    let (verb, args) = command.split_once(' ')?;
+    let args = args.trim();
+    let (setting, value) = match verb {
+        "set" => args.split_once(' ').unwrap_or((args, "")),
+        "get" | "unset" => (args, ""),
+        _ => return None,
+    };
+    let support = context.fem_gain_support;
+    let (supported, gain): (bool, fn(&mut RadioConfig) -> &mut bool) = match setting {
+        "radio.fem.rxgain" => (support.rx, |radio| &mut radio.fem_rx_gain),
+        "radio.fem.txgain" => (support.tx, |radio| &mut radio.fem_tx_gain),
+        _ => return None,
+    };
+    if !supported {
+        return Some(String::from("Not supported"));
+    }
+    if verb == "get" {
+        let mut radio = context.with_config(|config| config.radio()).await;
+        return Some(format!("> {}", on_off_text(*gain(&mut radio))));
+    }
+    if verb == "unset" {
+        return Some(
+            match context.update_config(|config| config.unset(setting)).await {
+                Ok(()) => String::from("OK - reset to default; reboot to apply"),
+                Err(error) => format!("Error: {error}"),
+            },
+        );
+    }
+    let Some(enabled) = parse_bool(value.trim()) else {
+        return Some(format!("Error, invalid {setting} (expected on or off)"));
+    };
+    Some(
+        match context
+            .update_config(|config| {
+                let mut radio = config.radio();
+                *gain(&mut radio) = enabled;
+                config.set_radio(radio)
+            })
+            .await
+        {
+            Ok(()) => String::from("OK - reboot to apply"),
+            Err(error) => format!("Error: {error}"),
+        },
+    )
+}
+
 async fn handle_unset_command<P: Platform, S: Storage>(
     setting: &str,
     context: &AppContext<P, S>,
@@ -2643,6 +2697,8 @@ mod tests {
             coding_rate: CodingRate::Cr4_6,
             transmit_power_dbm: 14,
             rx_boost: false,
+            fem_rx_gain: true,
+            fem_tx_gain: true,
         };
         assert_eq!(
             super::parse_radio_config("869.525,7.8,12,5", current),

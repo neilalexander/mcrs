@@ -19,7 +19,10 @@ mod radio;
 pub mod sensors;
 pub mod storage;
 
-pub use radio::{BoardRadio, ChannelStatus, NoRadioFrontend, Radio, RadioFrontend, ReceivedPacket};
+pub use radio::{
+    BoardRadio, ChannelStatus, FemGainSupport, NoRadioFrontend, Radio, RadioFrontend,
+    ReceivedPacket,
+};
 
 use crate::memory::MemoryProfile;
 use alloc::{format, string::String};

@@ -138,6 +138,8 @@ fn start(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
         coding_rate: config::CodingRate::Cr4_8,
         transmit_power_dbm: 14,
         rx_boost: true,
+        fem_rx_gain: true,
+        fem_tx_gain: true,
     }))
     .unwrap();
     run(radio.start_receive()).unwrap();

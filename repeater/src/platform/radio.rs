@@ -22,11 +22,22 @@ pub enum ChannelStatus {
     },
 }
 
+/// Which gain controls the board exposes for its external RF frontend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FemGainSupport {
+    pub rx: bool,
+    pub tx: bool,
+}
+
 /// A LoRa radio, which the repeater starts once it has loaded the radio
 /// settings. Whatever the settings, packets have MeshCore's format: an
 /// explicit header, a CRC, standard IQ, the private sync word and a preamble of
 /// [`RadioConfig::PREAMBLE_LENGTH`] symbols.
 pub trait Radio {
+    fn fem_gain_support(&self) -> FemGainSupport {
+        FemGainSupport::default()
+    }
+
     /// Routes radio diagnostics to the local console.
     fn set_console_log(&mut self, _log_fmt: fn(fmt::Arguments<'_>)) {}
 
@@ -60,6 +71,13 @@ pub trait Radio {
 
 /// Board-specific control of external RF switches and amplifiers.
 pub trait RadioFrontend {
+    fn fem_gain_support(&self) -> FemGainSupport {
+        FemGainSupport::default()
+    }
+
+    /// Applies the frontend settings at radio startup.
+    fn configure(&mut self, _config: RadioConfig) {}
+
     fn set_rx_mode(&mut self);
     fn set_tx_mode(&mut self);
     fn shutdown(&mut self);
@@ -97,7 +115,12 @@ impl<R: Radio, F: RadioFrontend> Radio for BoardRadio<R, F> {
         self.radio.set_console_log(log_fmt);
     }
 
+    fn fem_gain_support(&self) -> FemGainSupport {
+        self.frontend.fem_gain_support()
+    }
+
     async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
+        self.frontend.configure(config);
         self.radio.start(config).await
     }
 
