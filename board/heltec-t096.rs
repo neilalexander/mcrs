@@ -24,7 +24,7 @@ use mcrs_nrf::{
 };
 use mcrs_repeater::{
     Repeater,
-    app::config::AppConfig,
+    app::{AppContext, config::AppConfig},
     platform::{
         BoardRadio, GnssStatus, NoDisplay, Platform, RadioFrontend,
         led::{GpioLed, PinState},
@@ -182,6 +182,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         gnss_power,
         gnss_interval_hours,
         &context.platform,
+        context,
     );
     let sleep_request = repeater
         .run(true, async {
@@ -293,6 +294,7 @@ async fn gnss_task(
     power: Option<GnssPower>,
     interval_hours: u32,
     platform: &'static NrfPlatform,
+    context: &'static AppContext<NrfPlatform, NrfStorage>,
 ) {
     let (Some(mut uart), Some(mut power)) = (uart, power) else {
         // Disabled: stay parked so the other board tasks keep running.
@@ -303,7 +305,7 @@ async fn gnss_task(
 
     if interval_hours == 0 {
         power.power_on().await;
-        read_sentences(&mut uart, platform, None).await;
+        read_sentences(&mut uart, platform, context, None).await;
         return;
     }
 
@@ -312,7 +314,7 @@ async fn gnss_task(
     loop {
         power.power_on().await;
         let deadline = Instant::now() + Duration::from_secs(GNSS_POLL_TIMEOUT_SECONDS.into());
-        read_sentences(&mut uart, platform, Some(deadline)).await;
+        read_sentences(&mut uart, platform, context, Some(deadline)).await;
         power.power_off();
 
         // Idle until the next scheduled poll, ticking so a manual request can
@@ -322,7 +324,7 @@ async fn gnss_task(
             if let Some(minutes) = platform.take_gnss_poll_request() {
                 power.power_on().await;
                 let deadline = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
-                read_sentences(&mut uart, platform, Some(deadline)).await;
+                read_sentences(&mut uart, platform, context, Some(deadline)).await;
                 power.power_off();
             }
             if Instant::now() >= next {
@@ -333,12 +335,46 @@ async fn gnss_task(
     }
 }
 
+/// Two fixes must agree to this before either is stored, so a wild first fix
+/// cannot overwrite the position. Roughly 33 metres.
+const GNSS_SETTLE_MICRODEGREES: i32 = 300;
+
+/// How far a fix must move before it replaces the stored position.
+///
+/// Roughly 110 metres: far enough that a stationary node's jitter never writes
+/// to flash, close enough that a move is recorded.
+const GNSS_PERSIST_THRESHOLD_MICRODEGREES: i32 = 1_000;
+
+/// Stores a fix as the node's location, so it survives a reboot and stays as
+/// the fallback position in adverts.
+async fn persist_position(
+    context: &AppContext<NrfPlatform, NrfStorage>,
+    fix: &mcrs_nrf::gnss::Fix,
+) {
+    let stored = context.with_config(|config| config.location()).await;
+    if let Some((latitude, longitude)) = stored
+        && (latitude - fix.latitude_microdegrees).abs() <= GNSS_PERSIST_THRESHOLD_MICRODEGREES
+        && (longitude - fix.longitude_microdegrees).abs() <= GNSS_PERSIST_THRESHOLD_MICRODEGREES
+    {
+        return;
+    }
+
+    let _ = context
+        .update_config(|config| {
+            config.set_latitude_microdegrees(Some(fix.latitude_microdegrees))?;
+            config.set_longitude_microdegrees(Some(fix.longitude_microdegrees))?;
+            Ok(())
+        })
+        .await;
+}
+
 /// Reads NMEA until a fix arrives, or until `deadline` passes when polling.
 ///
 /// Returns true when a fix was captured. With no deadline it never returns.
 async fn read_sentences(
     uart: &mut Uarte<'static>,
     platform: &'static NrfPlatform,
+    context: &'static AppContext<NrfPlatform, NrfStorage>,
     deadline: Option<Instant>,
 ) -> bool {
     let mut chunk = [0u8; 64];
@@ -346,6 +382,8 @@ async fn read_sentences(
     let mut len = 0;
     // Each constellation reports its own satellite count, so they are summed.
     let mut view_by_talker: [([u8; 2], u8, u32); 6] = [(*b"--", 0, 0); 6];
+    // Previous fix, used to confirm the position is stable before storing it.
+    let mut candidate: Option<(i32, i32)> = None;
     loop {
         if let Some(deadline) = deadline
             && Instant::now() >= deadline
@@ -415,6 +453,20 @@ async fn read_sentences(
                         }
                     }
                     if let Some(fix) = mcrs_nrf::gnss::parse_gga(sentence) {
+                        if fix.quality > 0 {
+                            let settled = candidate.is_some_and(|(latitude, longitude)| {
+                                (latitude - fix.latitude_microdegrees).abs()
+                                    <= GNSS_SETTLE_MICRODEGREES
+                                    && (longitude - fix.longitude_microdegrees).abs()
+                                        <= GNSS_SETTLE_MICRODEGREES
+                            });
+                            if settled {
+                                persist_position(context, &fix).await;
+                            } else {
+                                candidate =
+                                    Some((fix.latitude_microdegrees, fix.longitude_microdegrees));
+                            }
+                        }
                         fixed |= fix.quality > 0;
                         platform.set_gnss_status(Some(GnssStatus {
                             latitude_microdegrees: fix.latitude_microdegrees,
