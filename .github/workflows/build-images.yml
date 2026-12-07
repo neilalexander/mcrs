@@ -43,7 +43,7 @@ env:
 
 jobs:
   build_esp32:
-    name: ${{ matrix.board.name }}${{ matrix.variant.name_suffix }}
+    name: ${{ matrix.board.name }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -61,15 +61,6 @@ jobs:
             name: Heltec WSL3
             build_target: esp32s3
             make_target: heltec-wsl3-bins
-        variant:
-          - id: standard
-            name_suffix: ""
-            artifact_suffix: ""
-            mqtt: 0
-          - id: mqtt
-            name_suffix: " MQTT"
-            artifact_suffix: -mqtt
-            mqtt: 1
 
     steps:
       - name: Check out repository
@@ -103,8 +94,8 @@ jobs:
           path: |
             ~/.cargo
             platform/esp32/target
-          key: cargo-${{ runner.os }}-${{ github.job }}-${{ matrix.board.id }}-${{ matrix.variant.id }}-${{ hashFiles('platform/esp32/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ github.job }}-${{ matrix.board.id }}-${{ matrix.variant.id }}-
+          key: cargo-${{ runner.os }}-${{ github.job }}-${{ matrix.board.id }}-${{ hashFiles('platform/esp32/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ github.job }}-${{ matrix.board.id }}-
 
       - name: Install espflash
         run: cargo install espflash --version 4.4.0 --locked
@@ -113,12 +104,12 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           PROFILE: ${{ inputs.PROFILE || '' }}
-        run: make VERSION="$VERSION" MQTT=${{ matrix.variant.mqtt }} ${{ matrix.board.make_target }}
+        run: make VERSION="$VERSION" ${{ matrix.board.make_target }}
 
       - name: Upload images
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.board.id }}${{ steps.version.outputs.profile_suffix }}${{ matrix.variant.artifact_suffix }}-firmware-${{ steps.version.outputs.version }}
+          name: ${{ matrix.board.id }}${{ steps.version.outputs.profile_suffix }}-firmware-${{ steps.version.outputs.version }}
           path: dist/*.bin
           if-no-files-found: error
 

@@ -13,10 +13,8 @@ pub mod sensors;
 mod esp;
 mod littlefs;
 pub(crate) mod ota;
-mod spi_device;
-
-#[cfg(feature = "mqtt")]
 pub(crate) mod rng;
+mod spi_device;
 
 pub use esp::*;
 

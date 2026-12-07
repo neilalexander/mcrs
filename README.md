@@ -39,7 +39,7 @@ MCRS supports the following features:
   * Automatic NTP clock sync in STA mode every hour, avoiding the need for manual clock sync.
   * Telnet CLI access with `wifi.telnet = true` in STA mode, for easier remote management on trusted networks.
 * Hardware shortcut for sending zero-hop adverts by pressing-and-holding the `PRG`/`USER` button.
-* Optional MQTT packet reporting to up to three brokers over Wi-Fi on Heltec v3/v4/WSL3.
+* All Heltec v3/v4/WSL3 images include MQTT support. Configure up to three brokers for packet reporting over Wi-Fi.
 
 Note: The storage format is different to the official MeshCore firmware, so a repeater that is switched to this firmware will come up with a fresh configuration and will need to be reconfigured. The default admin password is `meshcore`.
 
@@ -77,7 +77,7 @@ See [CONFIG.md](CONFIG.md) for more information on configuring an MCRS repeater.
 Start an update with the `ota start` command on the management CLI. `ota status`
 shows how the update stands, and `ota stop` stops it.
 
-On the Heltec boards, `ota start` serves the OTA upload page over Wi-Fi on port 80.
+On ESP32-based Heltec boards, `ota start` serves the OTA upload page over Wi-Fi on port 80.
 Only `-upgrade.bin` images should be uploaded for OTA.
 
 If connected to an existing Wi-Fi network, the OTA page will become available

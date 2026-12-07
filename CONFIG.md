@@ -153,7 +153,7 @@ Low-voltage protection can help solar-powered repeaters avoid brownouts by putti
 
 ## MQTT
 
-MQTT publishes received and transmitted packet information to a server. It requires an MQTT-enabled firmware image and a Wi-Fi connection.
+MQTT publishes received and transmitted packet information to a server over Wi-Fi. All Heltec v3/v4/WSL3 firmware images include MQTT support.
 
 You can configure up to three servers. Replace `<n>` below with `1`, `2` or `3`. Each has the same defaults. Use `set`, `get` and `unset` with the setting name as normal:
 

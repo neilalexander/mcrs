@@ -3,11 +3,8 @@ name = "mcrs-esp32s3"
 version = "0.3.1"
 edition = "2024"
 
-[features]
-mqtt = ["dep:rand_core", "mcrs-repeater/mqtt"]
-
 [dependencies]
-mcrs-repeater = { path = "../../repeater" }
+mcrs-repeater = { path = "../../repeater", features = ["mqtt"] }
 mcrs-ssd1306 = { path = "../peripherals/ssd1306" }
 mcrs-sx1262 = { path = "../peripherals/sx1262" }
 
@@ -41,8 +38,8 @@ esp32s3 = { version = "0.35.2", default-features = false }
 static_cell = "2.1.1"
 nb = "1.1.0"
 
-# Hardware entropy adapter for the optional repeater MQTT client.
-rand_core = { version = "0.6", default-features = false, optional = true }
+# Hardware entropy adapter for the repeater MQTT client.
+rand_core = { version = "0.6", default-features = false }
 
 # The Wi-Fi driver requires optimization even in development builds.
 [profile.dev.package.esp-radio]

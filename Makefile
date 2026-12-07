@@ -17,7 +17,6 @@ HELTEC_WSL3_FLASH_MODE := dio
 HELTEC_WSL3_FLASH_FREQ := 40mhz
 HELTEC_WSL3_ELF := target/xtensa-esp32s3-none-elf/release/mcrs-heltec_wsl3
 DIST_DIR := dist
-MQTT ?= 0
 ARM_OBJCOPY ?= arm-none-eabi-objcopy
 
 # One optional profile file, applied after defaults.conf.
@@ -36,13 +35,8 @@ ifeq ($(strip $(VERSION)),)
 VERSION := unknown
 endif
 
-ifeq ($(MQTT),1)
-MQTT_FEATURE := --features mqtt
-MQTT_SUFFIX := -mqtt
-endif
-
 heltec-v3-build:
-	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_v3 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_v3
 
 NRF_BOARDS := rak4631 solar-p1 xiao-nrf52840 heltec-t096
 .PHONY: $(addsuffix -build,$(NRF_BOARDS)) $(addsuffix -uf2,$(NRF_BOARDS))
@@ -58,7 +52,7 @@ $(addsuffix -uf2,$(NRF_BOARDS)): %-uf2: %-build | $(DIST_DIR)
 	python3 tools/nrf-uf2.py --base $(UF2_BASE) $(DIST_DIR)/mcrs-$*.bin $(DIST_DIR)/mcrs-$*$(PROFILE_SUFFIX)-$(VERSION).uf2
 
 heltec-v3-run heltec-v3-flash:
-	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_v3 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_v3
 
 heltec-v3-bins: heltec-v3-full-bin heltec-v3-upgrade-bin
 
@@ -71,7 +65,7 @@ heltec-v3-full-bin: heltec-v3-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--merge \
 		$(HELTEC_V3_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-v3$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-merged.bin
+		../../$(DIST_DIR)/mcrs-heltec-v3$(PROFILE_SUFFIX)-$(VERSION)-merged.bin
 
 heltec-v3-upgrade-bin: heltec-v3-build | $(DIST_DIR)
 	cd platform/esp32 && espflash save-image \
@@ -82,13 +76,13 @@ heltec-v3-upgrade-bin: heltec-v3-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--target-app-partition ota_0 \
 		$(HELTEC_V3_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-v3$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-upgrade.bin
+		../../$(DIST_DIR)/mcrs-heltec-v3$(PROFILE_SUFFIX)-$(VERSION)-upgrade.bin
 
 heltec-v4-build:
-	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_v4 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_v4
 
 heltec-v4-run heltec-v4-flash:
-	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_v4 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_v4
 
 heltec-v4-bins: heltec-v4-full-bin heltec-v4-upgrade-bin
 
@@ -101,7 +95,7 @@ heltec-v4-full-bin: heltec-v4-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--merge \
 		$(HELTEC_V4_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-v4$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-merged.bin
+		../../$(DIST_DIR)/mcrs-heltec-v4$(PROFILE_SUFFIX)-$(VERSION)-merged.bin
 
 heltec-v4-upgrade-bin: heltec-v4-build | $(DIST_DIR)
 	cd platform/esp32 && espflash save-image \
@@ -112,13 +106,13 @@ heltec-v4-upgrade-bin: heltec-v4-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--target-app-partition ota_0 \
 		$(HELTEC_V4_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-v4$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-upgrade.bin
+		../../$(DIST_DIR)/mcrs-heltec-v4$(PROFILE_SUFFIX)-$(VERSION)-upgrade.bin
 
 heltec-wsl3-build:
-	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_wsl3 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp build --release --bin mcrs-heltec_wsl3
 
 heltec-wsl3-run heltec-wsl3-flash:
-	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_wsl3 $(MQTT_FEATURE)
+	cd platform/esp32 && cargo +esp run --release --bin mcrs-heltec_wsl3
 
 heltec-wsl3-bins: heltec-wsl3-full-bin heltec-wsl3-upgrade-bin
 
@@ -131,7 +125,7 @@ heltec-wsl3-full-bin: heltec-wsl3-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--merge \
 		$(HELTEC_WSL3_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-wsl3$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-merged.bin
+		../../$(DIST_DIR)/mcrs-heltec-wsl3$(PROFILE_SUFFIX)-$(VERSION)-merged.bin
 
 heltec-wsl3-upgrade-bin: heltec-wsl3-build | $(DIST_DIR)
 	cd platform/esp32 && espflash save-image \
@@ -142,7 +136,7 @@ heltec-wsl3-upgrade-bin: heltec-wsl3-build | $(DIST_DIR)
 		--partition-table $(HELTEC_PARTITIONS) \
 		--target-app-partition ota_0 \
 		$(HELTEC_WSL3_ELF) \
-		../../$(DIST_DIR)/mcrs-heltec-wsl3$(PROFILE_SUFFIX)$(MQTT_SUFFIX)-$(VERSION)-upgrade.bin
+		../../$(DIST_DIR)/mcrs-heltec-wsl3$(PROFILE_SUFFIX)-$(VERSION)-upgrade.bin
 
 $(DIST_DIR):
 	mkdir -p $(DIST_DIR)

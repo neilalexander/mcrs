@@ -213,9 +213,7 @@ async fn run_ota_station_mode<'a>(
 
     // DNS and DHCP each use one socket; NTP and OTA use one each; Telnet uses
     // two so it can accept a replacement client while serving the current one.
-    #[cfg(not(feature = "mqtt"))]
-    const SOCKET_COUNT: usize = 6;
-    #[cfg(feature = "mqtt")]
+    // Each MQTT broker uses one socket.
     const SOCKET_COUNT: usize = 6 + mcrs_repeater::app::config::MQTT_SERVER_COUNT;
     static STACK_RESOURCES: StaticCell<embassy_net::StackResources<SOCKET_COUNT>> =
         StaticCell::new();
@@ -295,21 +293,18 @@ async fn run_ota_station_mode<'a>(
                 let mut server = pin!(serve_ota(stack, context));
                 let mut ntp = pin!(ntp_loop(stack, context));
                 let mut telnet = pin!(mcrs_repeater::app::telnet::serve(stack, context));
-                #[cfg(feature = "mqtt")]
                 let mut mqtt1 = pin!(mcrs_repeater::app::mqtt::client::run(
                     stack,
                     context,
                     0,
                     crate::rng::WifiRng::new,
                 ));
-                #[cfg(feature = "mqtt")]
                 let mut mqtt2 = pin!(mcrs_repeater::app::mqtt::client::run(
                     stack,
                     context,
                     1,
                     crate::rng::WifiRng::new,
                 ));
-                #[cfg(feature = "mqtt")]
                 let mut mqtt3 = pin!(mcrs_repeater::app::mqtt::client::run(
                     stack,
                     context,
@@ -330,7 +325,6 @@ async fn run_ota_station_mode<'a>(
                     if let Poll::Ready(never) = telnet.as_mut().poll(cx) {
                         match never {}
                     }
-                    #[cfg(feature = "mqtt")]
                     for mqtt in [&mut mqtt1, &mut mqtt2, &mut mqtt3] {
                         if let Poll::Ready(never) = mqtt.as_mut().poll(cx) {
                             match never {}
@@ -359,7 +353,6 @@ async fn run_ota_station_mode<'a>(
                     }
                 })
                 .await;
-                #[cfg(feature = "mqtt")]
                 mcrs_repeater::app::mqtt::client::disconnected(context).await;
             }
             warn!("Wi-Fi: station disconnected; reconnecting");
