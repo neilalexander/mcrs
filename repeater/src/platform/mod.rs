@@ -54,6 +54,16 @@ fn console_log_prefixes_each_physical_line() {
     assert!(CONSOLE_LOG.try_receive().is_err());
 }
 
+/// A position from the board's GNSS receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GnssStatus {
+    pub latitude_microdegrees: i32,
+    pub longitude_microdegrees: i32,
+    pub satellites: u8,
+    /// NMEA GGA fix quality; 0 means no fix and is never reported.
+    pub quality: u8,
+}
+
 /// The services the whole board provides. The repeater shares the platform
 /// between its tasks.
 pub trait Platform {
@@ -62,6 +72,20 @@ pub trait Platform {
 
     /// The board's model name, as reported by the CLI and MQTT.
     fn model(&self) -> &'static str;
+
+    /// The latest GNSS fix, for boards that have a receiver. Positions from
+    /// here take precedence over the configured identity location in adverts.
+    fn gnss_status(&self) -> Option<GnssStatus> {
+        None
+    }
+
+    /// The GNSS position in the form adverts carry it, once the receiver has
+    /// a fix.
+    fn gnss_position(&self) -> Option<(i32, i32)> {
+        self.gnss_status()
+            .filter(|fix| fix.quality > 0)
+            .map(|fix| (fix.latitude_microdegrees, fix.longitude_microdegrees))
+    }
 
     /// Sizes the repeater's queues and tables to the board's memory.
     fn memory_profile(&self) -> MemoryProfile;
@@ -110,8 +134,13 @@ pub trait Platform {
     /// Boards without Wi-Fi report no connection.
     fn wifi_status(
         &self,
-    ) -> impl Future<Output = Option<(alloc::string::String, Option<core::net::Ipv4Addr>, Option<i32>)>>
-    {
+    ) -> impl Future<
+        Output = Option<(
+            alloc::string::String,
+            Option<core::net::Ipv4Addr>,
+            Option<i32>,
+        )>,
+    > {
         async { None }
     }
 }

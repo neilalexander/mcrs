@@ -12,6 +12,7 @@ use embassy_nrf::{
     peripherals,
     rng::Rng,
     spim::{self, Spim},
+    uarte::{self, Uarte},
 };
 use embassy_time::{Delay, Timer};
 use embedded_alloc::LlffHeap as Heap;
@@ -25,7 +26,7 @@ use mcrs_repeater::{
     Repeater,
     app::config::AppConfig,
     platform::{
-        BoardRadio, NoDisplay, RadioFrontend,
+        BoardRadio, GnssStatus, NoDisplay, RadioFrontend,
         led::{GpioLed, PinState},
     },
 };
@@ -43,6 +44,7 @@ bind_interrupts!(struct Irqs {
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
     SAADC => embassy_nrf::saadc::InterruptHandler;
     TWISPI1 => spim::InterruptHandler<peripherals::TWISPI1>;
+    UARTE0 => uarte::InterruptHandler<peripherals::UARTE0>;
 });
 
 #[embassy_executor::main]
@@ -55,8 +57,9 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     config.lfclk_source = embassy_nrf::config::LfclkSource::ExternalXtal;
     let p = embassy_nrf::init(config);
 
-    // Hold VEXT off for the unused TFT and GPS.
-    Output::new(p.P0_26, Level::Low, OutputDrive::Standard).persist();
+    // Vext powers the display and the GNSS, so it has to be up for the
+    // receiver even though the display itself is unused.
+    Output::new(p.P0_26, Level::High, OutputDrive::Standard).persist();
 
     let mut nss = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
     let mut reset = Output::new(p.P0_16, Level::Low, OutputDrive::Standard);
@@ -79,6 +82,13 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
 
     frontend.enable().await;
     reset.set_high();
+
+    // UC6580: VGNSS_Ctrl (P0.06) is active low, GNSS_RST (P1.14) is active low.
+    let mut gnss_reset = Output::new(p.P1_14, Level::Low, OutputDrive::Standard);
+    Timer::after_millis(100).await;
+    gnss_reset.set_high();
+    Output::new(p.P0_06, Level::Low, OutputDrive::Standard).persist();
+    gnss_reset.persist();
 
     // Heltec's HT-n5262G application VID/PID.
     let mut usb_config = embassy_usb::Config::new(0x239a, 0x8071);
@@ -146,10 +156,16 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         &mut led,
     );
     let context = repeater.context();
+    // Arm the receiver only now, so nothing can overrun it while the rest of
+    // the board is still starting up.
+    let gnss_uart = Uarte::new(p.UARTE0, p.P0_23, p.P0_25, Irqs, uarte::Config::default());
+    let gnss = gnss_task(gnss_uart, &context.platform);
     let sleep_request = repeater
         .run(true, async {
             if let Some(usb) = &mut usb {
-                usb.run().await;
+                embassy_futures::join::join(usb.run(), gnss).await;
+            } else {
+                gnss.await;
             }
         })
         .await;
@@ -201,5 +217,43 @@ impl RadioFrontend for T096Frontend {
         self.csd.set_low();
         self.ctx.set_low();
         self.power.set_low();
+    }
+}
+
+/// Reads NMEA from the UC6580 and publishes each fix to the platform.
+async fn gnss_task(mut uart: Uarte<'static>, platform: &'static NrfPlatform) {
+    let mut chunk = [0u8; 64];
+    let mut line = [0u8; mcrs_nrf::gnss::MAX_SENTENCE_LEN];
+    let mut len = 0;
+    loop {
+        // Sentences arrive in bursts, so read short and don't let a quiet line
+        // park the task. A read that times out only costs a partial sentence.
+        let read =
+            embassy_time::with_timeout(embassy_time::Duration::from_secs(2), uart.read(&mut chunk))
+                .await;
+        if !matches!(read, Ok(Ok(()))) {
+            Timer::after_millis(20).await;
+            continue;
+        }
+        for &byte in &chunk {
+            match byte {
+                b'\n' => {
+                    if let Some(fix) = mcrs_nrf::gnss::parse_gga(&line[..len]) {
+                        platform.set_gnss_status(Some(GnssStatus {
+                            latitude_microdegrees: fix.latitude_microdegrees,
+                            longitude_microdegrees: fix.longitude_microdegrees,
+                            satellites: fix.satellites,
+                            quality: fix.quality,
+                        }));
+                    }
+                    len = 0;
+                }
+                _ if len < line.len() => {
+                    line[len] = byte;
+                    len += 1;
+                }
+                _ => len = 0,
+            }
+        }
     }
 }

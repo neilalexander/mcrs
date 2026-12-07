@@ -48,9 +48,10 @@ const SENSOR_SAMPLE_TIMEOUT_MS: u32 = 2_000;
 /// This runs independently of the configured periodic advert intervals.
 pub(crate) async fn startup_advert<P: Platform, S: Storage>(context: &AppContext<P, S>) {
     context.platform.delay().delay_ms(30_000).await;
+    let position = context.platform.gnss_position();
     let packet = context
         .with_config(|config| {
-            super::discovery::zero_hop_advert(config, context.platform.now_seconds())
+            super::discovery::zero_hop_advert(config, position, context.platform.now_seconds())
         })
         .await;
     send_advert(context, packet, "startup zero-hop").await;
@@ -89,17 +90,23 @@ pub(crate) async fn run<P: Platform, S: Storage, T: Sensors>(
         }
         first_poll = false;
         if flood_due {
+            let position = context.platform.gnss_position();
             let packet = context
                 .with_config(|config| {
-                    super::discovery::flood_advert(config, context.platform.now_seconds())
+                    super::discovery::flood_advert(config, position, context.platform.now_seconds())
                 })
                 .await;
             send_advert(context, packet, "flood").await;
         }
         if zero_hop_due {
+            let position = context.platform.gnss_position();
             let packet = context
                 .with_config(|config| {
-                    super::discovery::zero_hop_advert(config, context.platform.now_seconds())
+                    super::discovery::zero_hop_advert(
+                        config,
+                        position,
+                        context.platform.now_seconds(),
+                    )
                 })
                 .await;
             send_advert(context, packet, "zero-hop").await;

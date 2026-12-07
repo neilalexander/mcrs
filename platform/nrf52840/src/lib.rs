@@ -8,10 +8,11 @@ use embassy_nrf::{mode::Blocking, pac::POWER, rng::Rng};
 use embassy_time::{Delay, Instant};
 use mcrs_repeater::{
     memory::MemoryProfile,
-    platform::{OtaStatus, Platform},
+    platform::{GnssStatus, OtaStatus, Platform},
 };
 
 pub mod battery;
+pub mod gnss;
 mod littlefs;
 pub mod sensors;
 pub mod sleep;
@@ -35,6 +36,8 @@ pub struct NrfPlatform {
     rng: RefCell<Rng<'static, Blocking>>,
     /// Added to the uptime to give Unix time. The wall clock is lost on reboot.
     wall_clock_offset: Cell<u32>,
+    /// The board's GNSS task writes the latest fix here.
+    gnss: Cell<Option<GnssStatus>>,
 }
 
 impl NrfPlatform {
@@ -50,7 +53,13 @@ impl NrfPlatform {
             identity_seed,
             rng: RefCell::new(rng),
             wall_clock_offset: Cell::new(0),
+            gnss: Cell::new(None),
         }
+    }
+
+    /// Publishes the latest fix from the board's GNSS task.
+    pub fn set_gnss_status(&self, status: Option<GnssStatus>) {
+        self.gnss.set(status);
     }
 }
 
@@ -59,6 +68,10 @@ impl Platform for NrfPlatform {
 
     fn model(&self) -> &'static str {
         self.model
+    }
+
+    fn gnss_status(&self) -> Option<GnssStatus> {
+        self.gnss.get()
     }
 
     fn memory_profile(&self) -> MemoryProfile {

@@ -52,7 +52,8 @@ Codex helped to write some, but not all, of this code. Special thanks to the htt
 * Heltec v3: Tested, working.
 * Heltec v4: Tested on v4.3, working, but other board revisions untested.
 * Heltec WSL3: Untested.
-* Heltec T096: Tested, working.
+* Heltec T096: Tested, working. The GNSS receiver is supported: its fix is
+  reported by `gps` and used for the position in adverts. The display is not driven.
 * Seeed Solar P1: Tested, working.
 * Seeed XIAO nRF52840: Tested, working.
 * RAK4631: Tested, working.

@@ -990,8 +990,9 @@ async fn handle_command<P: Platform, S: Storage>(
                 denied_text()
             } else {
                 let now = context.platform.now_seconds();
+                let position = context.platform.gnss_position();
                 let packet = context
-                    .with_config(|config| super::discovery::zero_hop_advert(config, now))
+                    .with_config(|config| super::discovery::zero_hop_advert(config, position, now))
                     .await;
                 enqueue_command_packet(context, packet, "OK - zerohop advert sent").await
             }
@@ -1001,8 +1002,9 @@ async fn handle_command<P: Platform, S: Storage>(
                 denied_text()
             } else {
                 let now = context.platform.now_seconds();
+                let position = context.platform.gnss_position();
                 let packet = context
-                    .with_config(|config| super::discovery::flood_advert(config, now))
+                    .with_config(|config| super::discovery::flood_advert(config, position, now))
                     .await;
                 enqueue_command_packet(context, packet, "OK - Advert sent").await
             }
@@ -1064,6 +1066,17 @@ async fn handle_command<P: Platform, S: Storage>(
         }
         "status" => status_text(context),
         "board" => String::from(context.platform.model()),
+        "gps" => match context.platform.gnss_status() {
+            Some(fix) if fix.quality > 0 => format!(
+                "GPS: lat={} lon={} sats={} quality={}",
+                format_optional_coordinate(Some(fix.latitude_microdegrees)),
+                format_optional_coordinate(Some(fix.longitude_microdegrees)),
+                fix.satellites,
+                fix.quality
+            ),
+            Some(fix) => format!("GPS: no fix, sats={}", fix.satellites),
+            None => String::from("GPS: no receiver"),
+        },
         "ver" | "version" => String::from(FIRMWARE_VERSION),
         _ => String::from("CLI: unknown command; use help"),
     };
