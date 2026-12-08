@@ -124,6 +124,8 @@ fn p256<D: Digest>(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), I
 }
 
 fn p384<D: Digest>(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
+    use p384::ecdsa::signature::hazmat::PrehashVerifier as _;
+
     let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
     let signature = p384::ecdsa::Signature::from_der(signature).map_err(|_| InvalidSignature)?;
     key.verify_prehash(&D::digest(message), &signature)
