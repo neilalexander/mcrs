@@ -17,6 +17,8 @@ use embedded_io_async::{ErrorType, Read, Write};
 use rand_core::{CryptoRng, RngCore};
 
 const MQTT_STATUS_INTERVAL_SECS: u64 = 15 * 60;
+// Software verification of a P-384 chain can take over 20 seconds on ESP32-S3.
+const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 45;
 
 fn random_bytes<const N: usize>(rng: &mut impl RngCore) -> [u8; N] {
     let mut bytes = [0; N];
@@ -152,10 +154,11 @@ async fn mqtt_session<P: Platform, S: Storage, G: RngCore + CryptoRng>(
             &mut read_record,
             &mut write_record,
         );
-        mqtt_io(
+        mqtt_io_with_timeout(
             context,
             index,
             generation,
+            TLS_HANDSHAKE_TIMEOUT_SECS,
             tls::open(
                 &mut tls,
                 endpoint.host,
@@ -448,8 +451,18 @@ async fn mqtt_io<P: Platform, S: Storage, T, E>(
     generation: u32,
     operation: impl Future<Output = Result<T, E>>,
 ) -> Result<T, ()> {
+    mqtt_io_with_timeout(context, index, generation, 10, operation).await
+}
+
+async fn mqtt_io_with_timeout<P: Platform, S: Storage, T, E>(
+    context: &AppContext<P, S>,
+    index: usize,
+    generation: u32,
+    seconds: u64,
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<T, ()> {
     let mut operation = pin!(operation);
-    let mut timeout = pin!(embassy_time::Timer::after_secs(10));
+    let mut timeout = pin!(embassy_time::Timer::after_secs(seconds));
     poll_fn(|cx| {
         context.mqtt.register_waker(index, cx.waker());
         if context.mqtt.generation() != generation {
