@@ -4,7 +4,11 @@ version = "0.3.1"
 edition = "2024"
 
 [features]
-mqtt = ["dep:base64", "dep:sha1", "dep:embedded-tls", "dep:rand_core", "dep:time"]
+mqtt = [
+    "dep:base64", "dep:sha1", "dep:embedded-tls", "dep:rand_core", "dep:time",
+    "dep:p256", "dep:p384", "dep:rsa", "dep:sha2-tls", "dep:rustls-pki-types",
+    "dep:webpki", "dep:webpki-roots",
+]
 
 [dependencies]
 mcrs-protocol = { path = "../protocol" }
@@ -32,6 +36,14 @@ sha1 = { version = "0.11", default-features = false, optional = true }
 embedded-tls = { version = "0.19", default-features = false, optional = true }
 rand_core = { version = "0.6", default-features = false, optional = true }
 time = { version = "0.3.55", default-features = false, optional = true }
+# WebPKI path validation with portable signature verification for Xtensa.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
+rsa = { version = "0.9.10", default-features = false, optional = true }
+sha2-tls = { package = "sha2", version = "0.10", default-features = false, features = ["oid"], optional = true }
+rustls-pki-types = { version = "1.14", default-features = false, optional = true }
+webpki = { package = "rustls-webpki", version = "0.103.16", default-features = false, optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
 defmt = { version = "1.2.0", features = ["alloc"] }
 
 [dev-dependencies]
@@ -40,3 +52,6 @@ critical-section = { version = "1.2.0", features = ["std"] }
 
 # Exercise CLI logging in host tests without a firmware logger.
 defmt = { version = "1.2.0", features = ["unstable-test"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rcgen = { version = "0.14.8", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }

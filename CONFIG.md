@@ -155,6 +155,8 @@ Low-voltage protection can help solar-powered repeaters avoid brownouts by putti
 
 MQTT publishes received and transmitted packet information to a server over Wi-Fi. All Heltec v3/v4/WSL3 firmware images include MQTT support.
 
+TLS broker URLs (`mqtts://`, `wss://` and `https://`) require a valid wall clock and a server certificate that matches the configured host and chains to a Mozilla trust anchor. The repeater can connect once NTP or a manual clock setting provides the time.
+
 You can configure up to three servers. Replace `<n>` below with `1`, `2` or `3`. Each has the same defaults. Use `set`, `get` and `unset` with the setting name as normal:
 
 | Setting | Default | Accepted values | What it does |

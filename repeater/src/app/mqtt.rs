@@ -17,7 +17,10 @@ use core::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 
 pub mod client;
+mod tls;
 pub mod transport;
+
+const MIN_WALL_CLOCK_SECONDS: u32 = 1_704_067_200;
 
 pub struct MqttContext {
     channels: [Channel<CriticalSectionRawMutex, PacketEvent, 8>; config::MQTT_SERVER_COUNT],
@@ -179,7 +182,7 @@ impl MqttConfig {
         }
         // Before clock synchronization, the platform returns uptime. Accept a
         // retained or manually set wall clock too (2024-01-01 or later).
-        if now < 1_704_067_200 {
+        if now < MIN_WALL_CLOCK_SECONDS {
             return Err(());
         }
         let expires = now.checked_add(3600).ok_or(())?;
