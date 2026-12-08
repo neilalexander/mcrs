@@ -745,6 +745,15 @@ async fn handle_command<P: Platform, S: Storage>(
     context: &AppContext<P, S>,
     request: CliRequest,
 ) -> Option<CliResponse> {
+    #[cfg(feature = "mqtt")]
+    {
+        let mut words = command.split_ascii_whitespace();
+        if (words.next(), words.next()) == (Some("mqtt"), Some("enroll")) {
+            let output = mqtt_enroll(request, words, context).await;
+            return Some(command_response(request, output));
+        }
+    }
+
     if !request.allows_command(command) {
         let output = if request.privilege.is_privileged() && command_requires_local_access(command)
         {
@@ -1075,6 +1084,38 @@ async fn handle_command<P: Platform, S: Storage>(
     let mut response = command_response(request, output);
     response.post_reply = post_reply;
     Some(response)
+}
+
+#[cfg(feature = "mqtt")]
+async fn mqtt_enroll<P: Platform, S: Storage>(
+    request: CliRequest,
+    mut args: core::str::SplitAsciiWhitespace<'_>,
+    context: &AppContext<P, S>,
+) -> String {
+    if request.origin != CliOrigin::Serial || !request.privilege.is_privileged() {
+        return String::from("CLI: denied, command requires USB serial");
+    }
+
+    let digest = args.next().filter(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    let (Some(digest), None) = (digest, args.next()) else {
+        return String::from("Usage: mqtt enroll <64 lowercase hex characters>");
+    };
+
+    const PREFIX: &[u8] = b"UKMesh MQTT enrollment v1:";
+    let mut message = [0; PREFIX.len() + 64];
+    message[..PREFIX.len()].copy_from_slice(PREFIX);
+    message[PREFIX.len()..].copy_from_slice(digest.as_bytes());
+    let signature = context
+        .with_identity(|identity| identity.sign(&message))
+        .await;
+    let mut reply = String::from("-> ");
+    append_hex(&mut reply, &signature);
+    reply
 }
 
 fn command_response(request: CliRequest, text: String) -> CliResponse {
@@ -2464,6 +2505,139 @@ mod tests {
     use super::{
         Bandwidth, CodingRate, RadioConfig, SpreadingFactor, split_cli_correlation_prefix,
     };
+
+    #[cfg(feature = "mqtt")]
+    mod enrollment {
+        use super::super::*;
+        use crate::app::{
+            config::AppConfig,
+            crypto::tests::{TestPlatform, ready},
+            identity::{Identity, PrivateKey},
+        };
+        use core::{
+            convert::Infallible,
+            future::{Future, pending},
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        use ed25519_dalek::{Signature, VerifyingKey};
+        use embedded_io_async::ErrorType;
+
+        const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        // This vector is also verified by UKMesh at 1af046bf49b8fec678b301cd02892169687bfdf8.
+        const SIGNATURE: &str = concat!(
+            "80579bfd6bf783935a458e20424e21c0ef6609f124003be77af3115c2cf65d91d0d",
+            "42025094cd3b8ac00b9fed0d78478bdd16b140ffd00194ce7eff7f94a3d00"
+        );
+
+        struct Console<'a> {
+            input: &'a [u8],
+            output: &'a mut Vec<u8>,
+        }
+
+        impl ErrorType for Console<'_> {
+            type Error = Infallible;
+        }
+
+        impl Read for Console<'_> {
+            async fn read(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error> {
+                let Some((byte, rest)) = self.input.split_first() else {
+                    return pending().await;
+                };
+                bytes[0] = *byte;
+                self.input = rest;
+                Ok(1)
+            }
+        }
+
+        impl embedded_io_async::Write for Console<'_> {
+            async fn write(&mut self, bytes: &[u8]) -> Result<usize, Self::Error> {
+                self.output.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            async fn flush(&mut self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn usb_enrollment_matches_ukmesh_vector() {
+            let seed = core::array::from_fn(|index| index as u8);
+            let config = AppConfig::generated_defaults(seed);
+            let public_key = VerifyingKey::from_bytes(config.identity().public_key()).unwrap();
+            let context = AppContext::new(TestPlatform, config, crate::platform::NoStorage);
+            let input = format!("mqtt enroll {DIGEST}\r");
+            let mut output = Vec::new();
+            let console = Console {
+                input: input.as_bytes(),
+                output: &mut output,
+            };
+            assert!(matches!(
+                pin!(serve_console(console, &context))
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+            let echo = format!("mqtt enroll {DIGEST}\r\n");
+            let reply = output.strip_prefix(echo.as_bytes()).unwrap();
+            assert_eq!(reply, format!("-> {SIGNATURE}\r\n").as_bytes());
+
+            let mut signature = [0; 64];
+            for (index, byte) in signature.iter_mut().enumerate() {
+                let offset = 3 + index * 2;
+                *byte = u8::from_str_radix(
+                    core::str::from_utf8(&reply[offset..offset + 2]).unwrap(),
+                    16,
+                )
+                .unwrap();
+            }
+            let signature = Signature::from_bytes(&signature);
+            let message = format!("UKMesh MQTT enrollment v1:{DIGEST}");
+            public_key
+                .verify_strict(message.as_bytes(), &signature)
+                .unwrap();
+            let changed = format!("UKMesh MQTT enrollment v1:{}", "b".repeat(64));
+            assert!(
+                public_key
+                    .verify_strict(changed.as_bytes(), &signature)
+                    .is_err()
+            );
+            let other = Identity::from_private_key(PrivateKey::Seed([7; 32]));
+            let other = VerifyingKey::from_bytes(other.public_key()).unwrap();
+            assert!(other.verify_strict(message.as_bytes(), &signature).is_err());
+        }
+
+        #[test]
+        fn usb_enrollment_rejects_invalid_arguments_and_other_origins() {
+            let config = AppConfig::generated_defaults([1; 32]);
+            let context = AppContext::new(TestPlatform, config, crate::platform::NoStorage);
+            for args in [
+                String::new(),
+                "a".repeat(63),
+                "a".repeat(65),
+                "A".repeat(64),
+                "g".repeat(64),
+                "é".repeat(32),
+                format!("{DIGEST} extra"),
+            ] {
+                let command = format!("mqtt enroll {args}");
+                let response = ready(handle_command(&command, &context, CliRequest::serial()));
+                assert_eq!(
+                    response.unwrap().text,
+                    "Usage: mqtt enroll <64 lowercase hex characters>"
+                );
+            }
+            let command = format!("mqtt enroll {DIGEST}");
+            for request in [
+                CliRequest::tcp(),
+                CliRequest::remote(CliPrivilege::PasswordedRemote, 0),
+                CliRequest::remote(CliPrivilege::AnonymousRemote, 0),
+            ] {
+                let response = ready(handle_command(&command, &context, request)).unwrap();
+                assert_eq!(response.text, "CLI: denied, command requires USB serial");
+            }
+        }
+    }
 
     #[test]
     fn hibernate_duration_accepts_whole_minutes_up_to_31_days() {

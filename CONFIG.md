@@ -170,6 +170,8 @@ You can configure up to three servers. Replace `<n>` below with `1`, `2` or `3`.
 
 To disable an MQTT server, for example server `1`, do `unset mqtt.1` and then `mqtt restart`.
 
+For UKMesh self-service enrollment, use **Sign with USB device** in the enrollment form. The USB command is `mqtt enroll <digest>`, where the digest is the 64-character lowercase hex challenge from UKMesh. Use the username and password issued by UKMesh with `mqtt.<n>.auth password`.
+
 The NTP server defaults to `pool.ntp.org`. Use `set ntp <host>` to save a hostname
 or IPv4 address (up to 253 bytes), `get ntp` to inspect it, or `unset ntp` to
 restore the default. Changes apply at the next NTP sync attempt. The config-file
