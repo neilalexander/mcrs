@@ -109,7 +109,7 @@ const OUTBOUND_RETRY_DELAY_MIN_MS: u32 = 50;
 const OUTBOUND_RETRY_DELAY_MAX_MS: u32 = 500;
 const CAD_MAX_ATTEMPTS: usize = 16;
 const CAD_BUSY_BACKOFF_BASE_MS: u32 = 10;
-const CAD_BUSY_BACKOFF_AIRTIME_DIVISOR: u32 = 2;
+const OUTBOUND_MAX_QUEUE_AGE_MS: u64 = 120_000;
 const CAD_BUSY_BACKOFF_SYMBOLS: u32 = 4;
 const DUTY_CYCLE_WINDOW_MS: u64 = 3_600_000;
 const BATTERY_LEVEL_UNKNOWN: u8 = u8::MAX;
@@ -615,6 +615,10 @@ impl<P: Platform, S: Storage> AppContext<P, S> {
             if let Ok(packet) = multipart.encode() {
                 // Only the final ACK owns the logical duplicate reservation.
                 let queued = QueuedTransmit {
+                    expires_at_ms: self
+                        .platform
+                        .now_millis()
+                        .saturating_add(OUTBOUND_MAX_QUEUE_AGE_MS),
                     packet,
                     eligible_at_ms: self
                         .platform
@@ -642,6 +646,10 @@ impl<P: Platform, S: Storage> AppContext<P, S> {
         dedup_signature: Option<[u8; 8]>,
     ) -> Result<(), OutboundError> {
         let queued = QueuedTransmit {
+            expires_at_ms: self
+                .platform
+                .now_millis()
+                .saturating_add(OUTBOUND_MAX_QUEUE_AGE_MS),
             eligible_at_ms: self.platform.now_millis().saturating_add(delay_ms as u64),
             tx_attempts: 0,
             cad_attempts: 0,
@@ -809,6 +817,7 @@ struct PendingDiscover {
 }
 
 struct QueuedTransmit {
+    expires_at_ms: u64,
     eligible_at_ms: u64,
     tx_attempts: u8,
     cad_attempts: usize,
@@ -820,6 +829,7 @@ struct QueuedTransmit {
 
 #[derive(Clone, Copy)]
 struct NextOutbound {
+    expires_at_ms: u64,
     is_forward: bool,
     eligible_at_ms: u64,
     packet_len: usize,
@@ -875,6 +885,7 @@ impl SortedOutboundChannel {
     fn next(&self) -> Option<NextOutbound> {
         self.queue.lock(|queue| {
             queue.borrow().first().map(|queued| NextOutbound {
+                expires_at_ms: queued.expires_at_ms,
                 is_forward: queued.is_forward,
                 eligible_at_ms: queued.eligible_at_ms,
                 packet_len: queued.packet.len(),
@@ -1217,7 +1228,10 @@ where
         .await;
     let now_ms = context.platform.now_millis();
     let next = context.outbound.next()?;
-    if next.is_forward && !repeat_enabled {
+    if now_ms >= next.expires_at_ms || (next.is_forward && !repeat_enabled) {
+        if now_ms >= next.expires_at_ms {
+            warn!("Outbound packet: dropped, queue lifetime exceeded");
+        }
         if let Some(queued) = context.outbound.take_first() {
             context.finish_forward(queued.dedup_signature, false);
             context.outbound.complete_current();
@@ -1243,19 +1257,17 @@ where
     let transmit_result = match radio.channel_status(context.platform.now_millis()).await {
         Ok(ChannelStatus::Clear) => radio.transmit(&queued.packet).await,
         Ok(ChannelStatus::Receiving { until_ms }) => {
-            queued.tx_attempts += 1;
-            if queued.tx_attempts < OUTBOUND_MAX_ATTEMPTS {
-                let eligible_at_ms = queued.eligible_at_ms;
-                context.outbound.defer_current(queued, eligible_at_ms);
-            } else {
-                context.finish_forward(queued.dedup_signature, false);
-                context.outbound.complete_current();
-                warn!("Outbound packet: dropped, RX retry limit reached");
-            }
+            let eligible_at_ms = queued.eligible_at_ms;
+            context.outbound.defer_current(queued, eligible_at_ms);
             return Some(until_ms);
         }
         Ok(ChannelStatus::Busy) if queued.cad_attempts + 1 < CAD_MAX_ATTEMPTS => {
-            let delay_ms = cad_busy_backoff_ms(&queued.packet, radio_config, queued.cad_attempts);
+            let delay_ms = cad_busy_backoff_ms(
+                radio_config.packet_airtime_ms(queued.packet.len()),
+                radio_config.symbol_time_ms(),
+                queued.cad_attempts,
+                context.platform.random_u32(),
+            );
             queued.cad_attempts += 1;
             context.outbound.defer_current(
                 queued,
@@ -1395,7 +1407,10 @@ where
         }
         return RadioWait::OutboundDue;
     };
-    if next.is_some_and(|queued| queued.eligible_at_ms <= now_ms && now_ms >= budget_ready_ms) {
+    if next.is_some_and(|queued| {
+        now_ms >= queued.expires_at_ms
+            || (queued.eligible_at_ms <= now_ms && now_ms >= budget_ready_ms)
+    }) {
         return RadioWait::OutboundDue;
     }
 
@@ -1406,7 +1421,12 @@ where
     let mut outbound_changed = pin!(context.outbound.wait_changed());
 
     let eligible_at_ms = next
-        .map(|queued| queued.eligible_at_ms.max(budget_ready_ms))
+        .map(|queued| {
+            queued
+                .eligible_at_ms
+                .max(budget_ready_ms)
+                .min(queued.expires_at_ms)
+        })
         .unwrap_or(u64::MAX);
 
     let wait_ms = eligible_at_ms
@@ -1757,21 +1777,15 @@ fn forwarding_jitter_seed(signature: [u8; 8], node_hash: &[u8]) -> u32 {
     seed
 }
 
-fn cad_busy_backoff_ms(payload: &[u8], radio_config: config::RadioConfig, attempt: usize) -> u32 {
-    let airtime_ms = radio_config.packet_airtime_ms(payload.len());
-    let cad_time_ms = radio_config
-        .symbol_time_ms()
-        .saturating_mul(CAD_BUSY_BACKOFF_SYMBOLS);
-    let minimum_ms = CAD_BUSY_BACKOFF_BASE_MS.max(cad_time_ms);
-    let lower_ms = minimum_ms.max(airtime_ms / CAD_BUSY_BACKOFF_AIRTIME_DIVISOR);
-    let jitter_window_ms = airtime_ms.saturating_sub(lower_ms).max(minimum_ms);
-    let seed = payload
-        .get(attempt % payload.len().max(1))
-        .copied()
-        .unwrap_or(0) as u32;
-    lower_ms
-        .saturating_add(attempt as u32 * minimum_ms)
-        .saturating_add(seed % jitter_window_ms)
+fn cad_busy_backoff_ms(airtime_ms: u32, symbol_time_ms: u32, attempt: usize, random: u32) -> u32 {
+    let minimum_ms =
+        CAD_BUSY_BACKOFF_BASE_MS.max(symbol_time_ms.saturating_mul(CAD_BUSY_BACKOFF_SYMBOLS));
+    let lower_ms = minimum_ms.max(airtime_ms / 2);
+    let window_ms = airtime_ms
+        .max(minimum_ms)
+        .saturating_mul(1 << attempt.min(2));
+    let jitter_ms = ((u64::from(random) * (u64::from(window_ms) + 1)) >> 32) as u32;
+    lower_ms.saturating_add(jitter_ms)
 }
 
 fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
@@ -1960,6 +1974,7 @@ mod tests {
 
     fn queued(eligible_at_ms: u64) -> QueuedTransmit {
         QueuedTransmit {
+            expires_at_ms: OUTBOUND_MAX_QUEUE_AGE_MS,
             eligible_at_ms,
             tx_attempts: 0,
             cad_attempts: 0,
@@ -1968,6 +1983,28 @@ mod tests {
             post_tx_action: None,
             is_forward: false,
         }
+    }
+
+    #[test]
+    fn cad_backoff_uses_full_windows_and_caps_growth() {
+        for (attempt, upper_ms) in [
+            (0, 1200),
+            (1, 2000),
+            (2, 3600),
+            (15, 3600),
+            (usize::MAX, 3600),
+        ] {
+            assert_eq!(cad_busy_backoff_ms(800, 5, attempt, 0), 400);
+            assert_eq!(cad_busy_backoff_ms(800, 5, attempt, u32::MAX), upper_ms);
+            let midpoint = cad_busy_backoff_ms(800, 5, attempt, u32::MAX / 2);
+            assert!(
+                midpoint > 655,
+                "randomness must extend beyond a payload byte"
+            );
+            assert!(midpoint < upper_ms);
+        }
+        assert_eq!(cad_busy_backoff_ms(0, 5, 0, 0), 20);
+        assert_eq!(cad_busy_backoff_ms(0, 5, 0, u32::MAX), 40);
     }
 
     #[test]
@@ -2023,6 +2060,7 @@ mod tests {
         assert_eq!(deferred.dedup_signature, Some([7; 8]));
         assert!(deferred.is_forward);
         assert_eq!(deferred.tx_attempts, 1);
+        assert_eq!(deferred.expires_at_ms, OUTBOUND_MAX_QUEUE_AGE_MS);
         assert_eq!(deferred.cad_attempts, 3);
         channel.complete_current();
         assert_eq!(channel.len(), 0);
