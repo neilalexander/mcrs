@@ -6,7 +6,12 @@ edition = "2024"
 [dependencies]
 mcrs-repeater = { path = "../../../repeater" }
 
+embassy-time = "0.5.1"
 embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 
 lora-phy = { git = "https://github.com/lora-rs/lora-rs", rev = "15332dab3b4dd39d809990b712cf3ce1f73b14a9" }
+
+[dev-dependencies]
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }

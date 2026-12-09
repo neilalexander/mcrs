@@ -212,3 +212,23 @@ fn cad_reads_result_without_dio1_and_recovers_without_cad_done() {
     ));
     assert_eq!(state.cad_scans.get(), 4);
 }
+
+#[test]
+fn tx_checks_latched_status_when_dio1_never_asserts() {
+    let state = RadioState::default();
+    let mut radio = start(&state);
+    let clock = embassy_time::MockDriver::get();
+    let mut cx = Context::from_waker(Waker::noop());
+
+    for (flags, expected) in [(1, Ok(())), (0, Err(RadioError::TransmitTimeout))] {
+        {
+            let mut tx = pin!(radio.started().unwrap().transmit(&[0x42]));
+            assert!(tx.as_mut().poll(&mut cx).is_pending());
+            state.flags.set(flags);
+            clock.advance(Duration::from_secs(1));
+            assert_eq!(tx.as_mut().poll(&mut cx), Poll::Ready(expected));
+        }
+        assert_eq!(state.flags.get(), 0);
+        run(radio.start_receive()).unwrap();
+    }
+}

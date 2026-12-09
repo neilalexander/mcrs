@@ -7,6 +7,7 @@ mod tests;
 
 use crate::metrics::PacketMetrics;
 use core::fmt;
+use embassy_time::{Duration, Instant, Timer, with_deadline};
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::{delay::DelayNs, digital::Wait, spi::SpiDevice};
 use lora_phy::{
@@ -99,7 +100,7 @@ where
     delay: DLY,
     modulation_params: ModulationParams,
     rx_packet_params: PacketParams,
-    transmit_power_dbm: i32,
+    config: RadioConfig,
     listening: bool,
     receiving_until_ms: Option<u64>,
     receive_timeout_ms: u32,
@@ -319,7 +320,7 @@ where
             delay,
             modulation_params,
             rx_packet_params,
-            transmit_power_dbm: config.transmit_power_dbm,
+            config,
             listening: false,
             receiving_until_ms: None,
             receive_timeout_ms: config.packet_airtime_ms(usize::from(MAX_PAYLOAD_LEN))
@@ -486,7 +487,7 @@ where
         }
         self.chip
             .set_tx_power_and_ramp_time(
-                self.transmit_power_dbm,
+                self.config.transmit_power_dbm,
                 Some(&self.modulation_params),
                 true,
             )
@@ -500,22 +501,33 @@ where
         self.chip.set_payload(payload).await?;
         self.chip.clear_irq_status().await?;
         self.chip.set_irq_params(Some(RadioMode::Transmit)).await?;
-        self.chip.do_tx().await?;
-        loop {
-            self.chip.await_irq().await?;
-            match self
-                .chip
-                .process_irq_event(RadioMode::Transmit, None, true)
-                .await
-            {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => {}
-                Err(error) => {
-                    self.chip.set_standby().await?;
-                    return Err(error);
+        let result = async {
+            self.chip.do_tx().await?;
+            let timeout_ms = self.config.packet_airtime_ms(payload.len())
+                + 2 * self.config.symbol_time_ms()
+                + 100;
+            let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+            if let Ok(Ok(())) = with_deadline(deadline, self.chip.await_irq()).await {
+                if self.chip.get_irq_state(RadioMode::Transmit, None).await? == Some(IrqState::Done)
+                {
+                    return Ok(());
                 }
+                // A spurious high pin can wake immediately on every wait.
+                Timer::at(deadline).await;
+            }
+            // TX_DONE can latch without a usable DIO1 interrupt.
+            match self.chip.get_irq_state(RadioMode::Transmit, None).await? {
+                Some(IrqState::Done) => Ok(()),
+                _ => Err(RadioError::TransmitTimeout),
             }
         }
+        .await;
+        if result.is_err() {
+            let _ = self.chip.set_standby().await;
+        }
+        // A cleanup error must not cause a retry of a confirmed TX.
+        let _ = self.chip.clear_irq_status().await;
+        result
     }
 }
 
