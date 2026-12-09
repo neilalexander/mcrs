@@ -1243,8 +1243,15 @@ where
     let transmit_result = match radio.channel_status(context.platform.now_millis()).await {
         Ok(ChannelStatus::Clear) => radio.transmit(&queued.packet).await,
         Ok(ChannelStatus::Receiving { until_ms }) => {
-            let eligible_at_ms = queued.eligible_at_ms;
-            context.outbound.defer_current(queued, eligible_at_ms);
+            queued.tx_attempts += 1;
+            if queued.tx_attempts < OUTBOUND_MAX_ATTEMPTS {
+                let eligible_at_ms = queued.eligible_at_ms;
+                context.outbound.defer_current(queued, eligible_at_ms);
+            } else {
+                context.finish_forward(queued.dedup_signature, false);
+                context.outbound.complete_current();
+                warn!("Outbound packet: dropped, RX retry limit reached");
+            }
             return Some(until_ms);
         }
         Ok(ChannelStatus::Busy) if queued.cad_attempts + 1 < CAD_MAX_ATTEMPTS => {
