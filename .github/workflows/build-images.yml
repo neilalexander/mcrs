@@ -83,6 +83,7 @@ jobs:
       - name: Install Rust for Xtensa
         uses: esp-rs/xtensa-toolchain@v1.7.0
         with:
+          version: "1.95.0.0" # esp-hal 1.1.2 startup code is incompatible with Rust 1.99+.
           buildtargets: ${{ matrix.board.build_target }}
           default: false
           ldproxy: false
