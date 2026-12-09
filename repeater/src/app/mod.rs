@@ -978,20 +978,28 @@ impl AirtimeBudget {
         }
     }
 
-    fn ready_at_ms(&mut self, now_ms: u64, required_ms: u32, duty_cycle_percent: u8) -> u64 {
+    fn ready_at_ms(
+        &mut self,
+        now_ms: u64,
+        required_ms: u32,
+        duty_cycle_percent: u8,
+    ) -> Option<u64> {
         if duty_cycle_percent >= 100 {
-            return now_ms;
+            return Some(now_ms);
+        }
+        if u64::from(required_ms) > duty_cycle_max_budget_ms(duty_cycle_percent) {
+            return None;
         }
         self.update(now_ms, duty_cycle_percent);
         let required_ms = i64::from(required_ms);
         if self.available_ms >= required_ms {
-            now_ms
+            Some(now_ms)
         } else {
             let needed_ms = required_ms.saturating_sub(self.available_ms) as u64;
-            now_ms.saturating_add(div_ceil_u64(
+            Some(now_ms.saturating_add(div_ceil_u64(
                 needed_ms.saturating_mul(100),
                 duty_cycle_percent.clamp(1, 100) as u64,
-            ))
+            )))
         }
     }
 
@@ -1224,7 +1232,10 @@ where
     } else {
         radio_config.packet_airtime_ms(next.packet_len)
     };
-    if airtime_budget.ready_at_ms(now_ms, required_ms, duty_cycle_percent) > now_ms {
+    if airtime_budget
+        .ready_at_ms(now_ms, required_ms, duty_cycle_percent)
+        .is_none_or(|ready_ms| ready_ms > now_ms)
+    {
         return None;
     }
     let mut queued = context.outbound.take_first()?;
@@ -1357,13 +1368,25 @@ where
     let now_ms = context.platform.now_millis();
     let next = context.outbound.next_after_reset();
     let budget_ready_ms = match next {
-        Some(_) if duty_cycle_percent >= 100 => now_ms,
+        Some(_) if duty_cycle_percent >= 100 => Some(now_ms),
         Some(queued) => airtime_budget.ready_at_ms(
             now_ms,
             radio_config.packet_airtime_ms(queued.packet_len),
             duty_cycle_percent,
         ),
-        None => now_ms,
+        None => Some(now_ms),
+    };
+    let Some(budget_ready_ms) = budget_ready_ms else {
+        if let Some(queued) = context.outbound.take_first() {
+            context.finish_forward(queued.dedup_signature, false);
+            context.outbound.complete_current();
+            context.record_packet_error();
+            warn!(
+                "Outbound packet: dropped, airtime exceeds the {}% duty-cycle budget",
+                duty_cycle_percent
+            );
+        }
+        return RadioWait::OutboundDue;
     };
     if next.is_some_and(|queued| queued.eligible_at_ms <= now_ms && now_ms >= budget_ready_ms) {
         return RadioWait::OutboundDue;
@@ -1954,6 +1977,18 @@ mod tests {
             flood_forwarding_delay_ms([7; 8], &[1], 400, 0),
             flood_forwarding_delay_ms([7; 8], &[2], 400, 0)
         );
+    }
+
+    #[test]
+    fn airtime_budget_distinguishes_packets_that_can_refill_from_those_that_never_fit() {
+        let mut budget = AirtimeBudget::new(0, 10);
+        assert_eq!(budget.ready_at_ms(0, 36_001, 10), Some(0));
+        assert_eq!(budget.ready_at_ms(0, 36_001, 1), None);
+        budget.record_transmit(0, 2_000, 1);
+        assert_eq!(budget.ready_at_ms(0, 36_000, 1), Some(200_000));
+        assert_eq!(budget.ready_at_ms(200_000, 36_001, 1), None);
+        assert_eq!(budget.ready_at_ms(200_000, 36_000, 1), Some(200_000));
+        assert_eq!(budget.ready_at_ms(200_000, 36_001, 100), Some(200_000));
     }
 
     #[test]
