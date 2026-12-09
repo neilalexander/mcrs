@@ -101,7 +101,6 @@ const FORWARD_BUFFER_LEN: usize = 255;
 const INBOUND_QUEUE_CAPACITY: usize = 8;
 const OUTBOUND_QUEUE_CAPACITY: usize = 16;
 const SEEN_PACKET_TTL_MS: u64 = 15_000;
-const FORWARD_DELAY_BASE_MS: u32 = 40;
 const FORWARD_DELAY_JITTER_MS: u32 = 120;
 const MULTI_ACK_SPACING_MS: u32 = 300;
 const OUTBOUND_MAX_ATTEMPTS: u8 = 5;
@@ -1469,7 +1468,15 @@ async fn apply_repeater_rules<P: Platform, S: Storage>(
             wait_ms,
         } => {
             let multi_acks = context.with_config(|config| config.multi_acks()).await;
-            let delay_ms = forwarding_delay_ms(signature, node_hash).saturating_add(wait_ms);
+            let Ok(encoded) = packet.encode() else {
+                error!("Protocol repeater: ACK encode failed");
+                return;
+            };
+            let airtime_ms = context
+                .with_config(|config| config.radio().packet_airtime_ms(encoded.len()))
+                .await;
+            let delay_ms =
+                forwarding_delay_ms(signature, node_hash, airtime_ms).saturating_add(wait_ms);
             match context.enqueue_ack_forward(packet, signature, delay_ms, multi_acks) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1521,7 +1528,10 @@ async fn queue_repeater_packet<P: Platform, S: Storage>(
             })
             .await
     } else {
-        forwarding_delay_ms(signature, node_hash)
+        let airtime_ms = context
+            .with_config(|config| config.radio().packet_airtime_ms(encoded_len))
+            .await;
+        forwarding_delay_ms(signature, node_hash, airtime_ms)
     };
     match context.enqueue_forward(encoded, delay_ms, signature) {
         Ok(true) => {}
@@ -1753,8 +1763,9 @@ fn prepare_trace_forward(
     ForwardDecision::Forward { packet, signature }
 }
 
-fn forwarding_delay_ms(signature: [u8; 8], node_hash: &[u8]) -> u32 {
-    FORWARD_DELAY_BASE_MS + (forwarding_jitter_seed(signature, node_hash) % FORWARD_DELAY_JITTER_MS)
+fn forwarding_delay_ms(signature: [u8; 8], node_hash: &[u8], airtime_ms: u32) -> u32 {
+    let window_ms = (airtime_ms / 4).max(FORWARD_DELAY_JITTER_MS);
+    forwarding_jitter_seed(signature, node_hash) % (window_ms + 1)
 }
 
 fn flood_forwarding_delay_ms(
@@ -1763,9 +1774,14 @@ fn flood_forwarding_delay_ms(
     airtime_ms: u32,
     tier: u8,
 ) -> u32 {
-    let window_ms = (u64::from(airtime_ms) * u64::from(12 - tier.min(10)) / 4)
-        .min(u64::from(u32::MAX - 1)) as u32;
-    forwarding_jitter_seed(signature, node_hash) % (window_ms + 1)
+    let tier = u64::from(tier.min(10));
+    let base_window_ms = u64::from((airtime_ms / 4).max(FORWARD_DELAY_JITTER_MS));
+    let minimum_ms = base_window_ms * (10 - tier) / 10;
+    let window_ms = base_window_ms * (20 - tier) / 10;
+    let jitter_ms = u64::from(forwarding_jitter_seed(signature, node_hash)) % (window_ms + 1);
+    minimum_ms
+        .saturating_add(jitter_ms)
+        .min(u64::from(u32::MAX)) as u32
 }
 
 fn forwarding_jitter_seed(signature: [u8; 8], node_hash: &[u8]) -> u32 {
@@ -2009,17 +2025,54 @@ mod tests {
 
     #[test]
     fn flood_windows_are_bounded_and_node_specific() {
-        for tier in 0..=10 {
-            for node in 0..100u8 {
-                assert!(
-                    flood_forwarding_delay_ms([7; 8], &[node], 400, tier)
-                        <= 400 * (12 - u32::from(tier)) / 4
-                );
+        for airtime in [0u32, 1, 400, 480, 484, 801, u32::MAX] {
+            for tier in 0..=10 {
+                let window = u64::from((airtime / 4).max(120));
+                let minimum = (window * (10 - u64::from(tier)) / 10) as u32;
+                let maximum = minimum + (window * (20 - u64::from(tier)) / 10) as u32;
+                for node in 0..100u8 {
+                    let delay = flood_forwarding_delay_ms([7; 8], &[node], airtime, tier);
+                    assert!((minimum..=maximum).contains(&delay));
+                }
             }
+        }
+        for node in 0..100u8 {
+            let hilltop = flood_forwarding_delay_ms([7; 8], &[node], 800, 10);
+            let valley = flood_forwarding_delay_ms([7; 8], &[node], 800, 0);
+            assert!((0..=200).contains(&hilltop));
+            assert!((200..=600).contains(&valley));
+            assert!(hilltop <= valley);
         }
         assert_ne!(
             flood_forwarding_delay_ms([7; 8], &[1], 400, 0),
             flood_forwarding_delay_ms([7; 8], &[2], 400, 0)
+        );
+        assert_eq!(
+            flood_forwarding_delay_ms([7; 8], &[1], 400, 255),
+            flood_forwarding_delay_ms([7; 8], &[1], 400, 10)
+        );
+        let _ = flood_forwarding_delay_ms([7; 8], &[1], u32::MAX, 0);
+    }
+
+    #[test]
+    fn direct_forwarding_jitter_scales_with_airtime() {
+        for airtime in [0, 1, 400, 801, u32::MAX] {
+            for node in 0..100u8 {
+                let delay = forwarding_delay_ms([7; 8], &[node], airtime);
+                assert!((0..=(airtime / 4).max(120)).contains(&delay));
+                assert_eq!(
+                    delay,
+                    flood_forwarding_delay_ms([7; 8], &[node], airtime, 10)
+                );
+                if airtime <= 480 {
+                    assert_eq!(delay, forwarding_delay_ms([7; 8], &[node], 480));
+                }
+                assert_eq!(delay, forwarding_delay_ms([7; 8], &[node], airtime));
+            }
+        }
+        assert_ne!(
+            forwarding_delay_ms([7; 8], &[1], 800),
+            forwarding_delay_ms([7; 8], &[2], 800)
         );
     }
 
