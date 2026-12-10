@@ -72,7 +72,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         BatteryConfig::xiao(),
     );
     let mut storage = NrfStorage::new(Nvmc::new(p.NVMC));
-    sleep::check_startup_voltage(&mut battery, &mut storage).await;
+    let mut watchdog = sleep::check_startup_voltage(&mut battery, &mut storage, p.WDT).await;
     storage.initialize();
     reset.set_high();
 
@@ -145,11 +145,15 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     // Keep USB responsive during mesh processing, including without a host.
     let context = repeater.context();
     let sleep_request = repeater
-        .run(true, async {
-            if let Some(usb) = &mut usb {
-                usb.run().await;
-            }
-        })
+        .run(
+            true,
+            async {
+                if let Some(usb) = &mut usb {
+                    usb.run().await;
+                }
+            },
+            || watchdog.pet(),
+        )
         .await;
     if let Some(usb) = &mut usb {
         usb.disable().await;
@@ -164,5 +168,5 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         reset.set_low();
     }
     rx_enable.set_low();
-    sleep::enter(sleep_request, lowvoltage, &mut battery).await
+    sleep::enter(sleep_request, lowvoltage, &mut battery, Some(&mut watchdog)).await
 }

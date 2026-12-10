@@ -50,7 +50,9 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     );
     let context = repeater.context();
     let wifi_task = wifi_task(&mut devices.wifi, context);
-    let sleep_request = repeater.run(true, wifi_task).await;
+    let sleep_request = repeater
+        .run(true, wifi_task, || devices.watchdog.feed())
+        .await;
     let lowvoltage = context.with_config(|config| config.lowvoltage()).await;
     devices.sleep(sleep_request, lowvoltage).await
 }

@@ -38,18 +38,19 @@ use esp_hal::{
     peripherals::{
         ADC1, GPIO0, GPIO1, GPIO2, GPIO5, GPIO7, GPIO8, GPIO9, GPIO10, GPIO11, GPIO12, GPIO13,
         GPIO14, GPIO17, GPIO18, GPIO21, GPIO35, GPIO36, GPIO37, GPIO43, GPIO44, GPIO46, I2C0, RNG,
-        SPI2, UART0, USB_DEVICE, WIFI,
+        SPI2, TIMG0, UART0, USB_DEVICE, WIFI,
     },
     spi::{
         Mode,
         master::{Config as SpiConfig, Spi},
     },
     time::Rate,
-    timer::timg::TimerGroup,
+    timer::timg::{MwdtStage, TimerGroup, Wdt},
 };
 use mcrs_repeater::{
     memory::MemoryProfile,
     platform::{Battery, BoardRadio, OtaStatus, Platform, Radio, RadioFrontend, led::GpioLed},
+    watchdog::TIMEOUT,
 };
 use mcrs_ssd1306::PowerActiveLevel;
 use mcrs_sx1262::Sx1262;
@@ -71,6 +72,7 @@ pub type OledDisplay =
 
 /// The peripherals that every Heltec board wires the same way.
 pub struct CommonPeripherals {
+    watchdog: Wdt<TIMG0<'static>>,
     radio_spi: SPI2<'static>,
     radio_sck: GPIO9<'static>,
     radio_mosi: GPIO10<'static>,
@@ -117,6 +119,7 @@ pub fn init() -> (CommonPeripherals, BoardPeripherals) {
     esp_rtos::start(timg0.timer0, software_interrupt.software_interrupt0);
 
     let common = CommonPeripherals {
+        watchdog: timg0.wdt,
         radio_spi: peripherals.SPI2,
         radio_sck: peripherals.GPIO9,
         radio_mosi: peripherals.GPIO10,
@@ -154,6 +157,7 @@ pub fn init() -> (CommonPeripherals, BoardPeripherals) {
 
 /// Owns the board devices across normal operation and shutdown.
 pub struct Devices<F> {
+    pub watchdog: Wdt<TIMG0<'static>>,
     pub radio: HeltecRadio<F>,
     pub display: OledDisplay,
     pub button: Input<'static>,
@@ -178,6 +182,7 @@ impl<F: RadioFrontend> Devices<F> {
         };
         info!("Entering sleep");
         self.shutdown().await;
+        self.watchdog.disable();
         deep_sleep(duration)
     }
 
@@ -210,6 +215,7 @@ impl<F: RadioFrontend> Devices<F> {
         frontend: impl core::future::Future<Output = F>,
     ) -> (EspPlatform, EspStorage, Self) {
         let CommonPeripherals {
+            mut watchdog,
             radio_spi,
             radio_sck,
             radio_mosi,
@@ -262,6 +268,13 @@ impl<F: RadioFrontend> Devices<F> {
                 )));
             }
         }
+        watchdog.set_timeout(
+            MwdtStage::Stage0,
+            esp_hal::time::Duration::from_secs(TIMEOUT.as_secs()),
+        );
+        watchdog.feed();
+        watchdog.enable();
+
         // ADC1 is free again for the entropy source before the permanent
         // battery monitor takes ownership. The frontend is constructed now.
         let identity_seed = heltec::generate_identity_seed(rng, adc.reborrow());
@@ -308,6 +321,7 @@ impl<F: RadioFrontend> Devices<F> {
         let platform = EspPlatform::new(model, identity_seed);
         let storage = esp::init_storage(STORAGE_LAYOUT);
         let devices = Self {
+            watchdog,
             radio: BoardRadio::new(
                 Sx1262::new(
                     BlockingExclusiveSpiDevice::new(spi, radio_cs, esp::spi_delay()),

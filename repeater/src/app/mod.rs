@@ -44,6 +44,7 @@ use mcrs_protocol::{
 #[cfg(feature = "mqtt")]
 use crate::app::mqtt::MqttContext;
 use crate::platform::{ChannelStatus, FemGainSupport, Platform, Storage};
+use crate::watchdog::Health;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopDetection {
@@ -1045,6 +1046,7 @@ pub(crate) async fn radio_loop<P: Platform, S: Storage, R, D>(
     context: &AppContext<P, S>,
     radio_config: config::RadioConfig,
     delay: &mut D,
+    health: &Health,
 ) -> !
 where
     R: crate::platform::Radio,
@@ -1058,6 +1060,7 @@ where
     let mut noise_floor = radio_metrics::NoiseFloor::new(context.platform.now_millis());
 
     loop {
+        health.radio_progress();
         // Use the settings passed to Radio::start, even if saved settings
         // change before the next reboot.
         let wait = if let Some(until_ms) =
@@ -1154,10 +1157,16 @@ where
     }
 }
 
-pub(crate) async fn handler_loop<P: Platform, S: Storage>(context: &AppContext<P, S>) -> ! {
+pub(crate) async fn handler_loop<P: Platform, S: Storage>(
+    context: &AppContext<P, S>,
+    health: &Health,
+) -> ! {
     loop {
-        let event = context.receive_inbound().await;
-        handle_rx_event(context, event).await;
+        if let Either::Second(event) =
+            select(health.answer_handler_probe(), context.receive_inbound()).await
+        {
+            handle_rx_event(context, event).await;
+        }
     }
 }
 

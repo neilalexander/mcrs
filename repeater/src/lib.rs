@@ -6,6 +6,7 @@ extern crate alloc;
 pub mod app;
 pub mod memory;
 pub mod platform;
+pub mod watchdog;
 
 mod repeater;
 

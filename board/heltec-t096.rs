@@ -74,7 +74,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         BatteryConfig::heltec_t096(),
     );
     let mut storage = NrfStorage::new(Nvmc::new(p.NVMC));
-    sleep::check_startup_voltage(&mut battery, &mut storage).await;
+    let mut watchdog = sleep::check_startup_voltage(&mut battery, &mut storage, p.WDT).await;
     storage.initialize();
 
     frontend.enable().await;
@@ -147,11 +147,15 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     );
     let context = repeater.context();
     let sleep_request = repeater
-        .run(true, async {
-            if let Some(usb) = &mut usb {
-                usb.run().await;
-            }
-        })
+        .run(
+            true,
+            async {
+                if let Some(usb) = &mut usb {
+                    usb.run().await;
+                }
+            },
+            || watchdog.pet(),
+        )
         .await;
     if let Some(usb) = &mut usb {
         usb.disable().await;
@@ -167,7 +171,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     if !radio_asleep {
         reset.set_low();
     }
-    sleep::enter(sleep_request, lowvoltage, &mut battery).await
+    sleep::enter(sleep_request, lowvoltage, &mut battery, Some(&mut watchdog)).await
 }
 
 struct T096Frontend {

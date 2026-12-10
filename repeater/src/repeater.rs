@@ -3,12 +3,13 @@ use crate::{
     app::{self, AppContext, battery, cli, config::AppConfig, periodic, ui},
     memory::MemoryProfile,
     platform::{Battery, Platform, Radio, StatusDisplay, Storage, led::Led, sensors::Sensors},
+    watchdog::Health,
 };
 use alloc::{boxed::Box, string::String};
 use core::future::Future;
 use defmt::{error, info};
 use embassy_futures::{
-    join::{join, join5},
+    join::{join, join3, join5},
     select::{Either3, select3},
 };
 use embedded_hal_async::digital::Wait;
@@ -96,8 +97,14 @@ where
 
     /// Runs alongside the board task and returns the reason for sleeping.
     /// `lowvoltage_supported` indicates whether the board supports recovery.
+    /// `feed` reloads the board's hardware watchdog.
     /// Returning drops all internal task futures and releases device borrows.
-    pub async fn run(self, lowvoltage_supported: bool, board_task: impl Future) -> SleepRequest {
+    pub async fn run(
+        self,
+        lowvoltage_supported: bool,
+        board_task: impl Future,
+        mut feed: impl FnMut(),
+    ) -> SleepRequest {
         let Self {
             context,
             radio,
@@ -109,16 +116,17 @@ where
             led,
         } = self;
 
+        let health = Health::default();
         let repeater_tasks = join5(
             ui::run(display, button, led, context),
             cli::serve_console(console, context),
-            app::handler_loop(context),
+            app::handler_loop(context, &health),
             periodic::run(context, sensors),
-            radio_task(radio, context),
+            radio_task(radio, context, &health),
         );
-        let all_tasks = join(repeater_tasks, board_task);
+        let all_tasks = join3(repeater_tasks, board_task, health.monitor(&mut feed));
 
-        match select3(
+        let request = match select3(
             context.wait_for_sleep(),
             battery::run(battery, context, lowvoltage_supported),
             all_tasks,
@@ -127,11 +135,14 @@ where
         {
             Either3::First(request) => request,
             _ => SleepRequest::LowVoltage,
-        }
+        };
+        // Give the board a full watchdog period to shut down its devices.
+        feed();
+        request
     }
 }
 
-async fn radio_task<P, S, R>(radio: &mut R, context: &AppContext<P, S>)
+async fn radio_task<P, S, R>(radio: &mut R, context: &AppContext<P, S>, health: &Health)
 where
     P: Platform,
     S: Storage,
@@ -142,13 +153,14 @@ where
     if radio.start(config).await.is_err() {
         error!("Radio: start failed");
         // Keep the CLI running so the settings can be fixed before rebooting.
+        health.radio_start_failed();
         loop {
             core::future::pending::<()>().await;
         }
     }
     let mut delay = context.platform.delay();
     join(
-        app::radio_loop(radio, context, config, &mut delay),
+        app::radio_loop(radio, context, config, &mut delay, health),
         periodic::startup_advert(context),
     )
     .await;

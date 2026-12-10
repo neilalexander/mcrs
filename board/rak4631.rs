@@ -63,7 +63,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
 
     let mut battery = NrfBattery::new(p.SAADC, Irqs, p.P0_05, None, BatteryConfig::rak4631());
     let mut storage = NrfStorage::new(Nvmc::new(p.NVMC));
-    sleep::check_startup_voltage(&mut battery, &mut storage).await;
+    let mut watchdog = sleep::check_startup_voltage(&mut battery, &mut storage, p.WDT).await;
     storage.initialize();
     radio_power.set_high();
     embassy_time::Timer::after_millis(10).await;
@@ -139,11 +139,15 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     // USB enumeration and mesh processing both run without a host connected.
     let context = repeater.context();
     let sleep_request = repeater
-        .run(true, async {
-            if let Some(usb) = &mut usb {
-                usb.run().await;
-            }
-        })
+        .run(
+            true,
+            async {
+                if let Some(usb) = &mut usb {
+                    usb.run().await;
+                }
+            },
+            || watchdog.pet(),
+        )
         .await;
     if let Some(usb) = &mut usb {
         usb.disable().await;
@@ -157,5 +161,5 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     nss.set_low();
     reset.set_low();
     radio_power.set_low();
-    sleep::enter(sleep_request, lowvoltage, &mut battery).await
+    sleep::enter(sleep_request, lowvoltage, &mut battery, Some(&mut watchdog)).await
 }
