@@ -106,13 +106,17 @@ async fn mqtt_session<P: Platform, S: Storage, G: RngCore + CryptoRng>(
     make_rng: impl Fn() -> G + Copy,
 ) -> Result<(), crate::app::mqtt::ConnectionError> {
     use crate::app::mqtt::{
-        ConnectionError,
+        ConnectionError, tls,
         transport::{self, Endpoint},
     };
-    use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, UnsecureProvider};
+    use embedded_tls::{Aes128GcmSha256, TlsConnection};
 
     let endpoint =
         Endpoint::parse(&config.host, config.port).map_err(|_| ConnectionError::Config)?;
+    let tls_time = endpoint
+        .tls
+        .then(|| tls::wall_clock(context.platform.now_seconds()))
+        .transpose()?;
     let mut rx = [0u8; 512];
     let mut tx = [0u8; 512];
     let mut socket = embassy_net::tcp::TcpSocket::new(stack, &mut rx, &mut tx);
@@ -129,7 +133,7 @@ async fn mqtt_session<P: Platform, S: Storage, G: RngCore + CryptoRng>(
     .await
     .map_err(|_| ConnectionError::Unreachable)?;
 
-    if endpoint.tls {
+    if let Some(tls_time) = tls_time {
         // Allocate TLS records only for secure connections, outside the task arena.
         // A full receive record accommodates servers that don't negotiate MFL.
         let mut read_record = alloc::vec::Vec::new();
@@ -148,19 +152,18 @@ async fn mqtt_session<P: Platform, S: Storage, G: RngCore + CryptoRng>(
             &mut read_record,
             &mut write_record,
         );
-        let tls_config = TlsConfig::new()
-            .enable_rsa_signatures()
-            .with_server_name(endpoint.host);
-        mqtt_io(context, index, generation, async {
-            // Deliberately accept all certificates, including automatically rotated
-            // certificates. This encrypts traffic but does not authenticate peers.
-            tls.open(TlsContext::new(
-                &tls_config,
-                UnsecureProvider::new::<Aes128GcmSha256>(make_rng()),
-            ))
-            .await
-            .map_err(|_| ())
-        })
+        mqtt_io(
+            context,
+            index,
+            generation,
+            tls::open(
+                &mut tls,
+                endpoint.host,
+                tls_time,
+                webpki_roots::TLS_SERVER_ROOTS,
+                make_rng(),
+            ),
+        )
         .await
         .map_err(|_| ConnectionError::Tls)?;
         if endpoint.websocket {
@@ -268,7 +271,7 @@ async fn mqtt_connected<
         })
         .await;
     let (username, password) = credentials.map_err(|_| {
-        if context.platform.now_seconds() < 1_704_067_200 {
+        if context.platform.now_seconds() < mqtt::MIN_WALL_CLOCK_SECONDS {
             ConnectionError::Clock
         } else {
             ConnectionError::Config
