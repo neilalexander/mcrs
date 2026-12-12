@@ -321,13 +321,13 @@ fn mac_for_ciphertext(shared_secret: &[u8; 32], ciphertext: &[u8]) -> Option<[u8
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use alloc::vec;
 
     use super::{super::identity::PrivateKey, *};
 
-    struct TestPlatform;
-    struct TestDelay;
+    pub(in crate::app) struct TestPlatform;
+    pub(in crate::app) struct TestDelay;
 
     impl embedded_hal_async::delay::DelayNs for TestDelay {
         async fn delay_ns(&mut self, _: u32) {}
@@ -371,7 +371,7 @@ mod tests {
         }
     }
 
-    fn ready<T>(future: impl core::future::Future<Output = T>) -> T {
+    pub(in crate::app) fn ready<T>(future: impl core::future::Future<Output = T>) -> T {
         use core::task::{Context, Poll, Waker};
         match core::pin::pin!(future)
             .as_mut()
