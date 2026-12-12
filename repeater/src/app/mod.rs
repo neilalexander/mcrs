@@ -1665,6 +1665,13 @@ async fn prepare_flood_forward<P: Platform, S: Storage>(
         Ok(signature) => signature,
         Err(_) => return ForwardDecision::Drop("dedup signature failed"),
     };
+    // Verification is slow, so leave known duplicates for the duplicate check to drop.
+    if let Payload::Advert(advert) = &packet.payload
+        && !context.is_seen_or_pending(signature)
+        && !advert.verify_signature()
+    {
+        return ForwardDecision::Drop("invalid advert signature");
+    }
     if packet.append_flood_hop(node_hash).is_err() {
         return ForwardDecision::DoNotForward;
     }
@@ -1925,6 +1932,29 @@ mod tests {
         assert!(matches!(
             prepare_direct_ack_forward(packet, &[0x11]),
             ForwardDecision::Drop(_)
+        ));
+    }
+
+    #[test]
+    fn floods_only_adverts_with_a_valid_signature() {
+        use super::crypto::tests::{TestPlatform, ready};
+        let config = config::AppConfig::generated_defaults([1; 32]);
+        let context = AppContext::new(TestPlatform, config, crate::platform::NoStorage);
+        let sender = config::AppConfig::generated_defaults([2; 32]);
+        let valid = Packet::decode(&discovery::flood_advert(&sender, 10).unwrap()).unwrap();
+        let mut forged = valid.clone();
+        let Payload::Advert(advert) = &mut forged.payload else {
+            panic!("expected advert")
+        };
+        advert.timestamp += 1;
+
+        assert!(matches!(
+            ready(prepare_forward(&context, valid, 0, &[0x11; 4])),
+            ForwardDecision::Forward { .. }
+        ));
+        assert!(matches!(
+            ready(prepare_forward(&context, forged, 0, &[0x11; 4])),
+            ForwardDecision::Drop("invalid advert signature")
         ));
     }
 
