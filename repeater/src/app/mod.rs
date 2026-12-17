@@ -1041,6 +1041,23 @@ enum RadioWait {
     NoiseFloorDue,
 }
 
+/// Retry outside the handler and CLI tasks. A hard stall during reset must
+/// still trip the hardware watchdog. A completed attempt counts as progress,
+/// even if the device is unavailable or the saved settings need correction.
+pub(crate) async fn start_radio(
+    mut start: impl AsyncFnMut() -> Result<(), ()>,
+    delay: &mut impl DelayNs,
+    health: &Health,
+) {
+    let mut retry_ms = 1_000u32;
+    while start().await.is_err() {
+        error!("Radio: start failed, retrying in {} ms", retry_ms);
+        health.radio_progress();
+        delay.delay_ms(retry_ms).await;
+        retry_ms = (retry_ms * 2).min(60_000);
+    }
+}
+
 pub(crate) async fn radio_loop<P: Platform, S: Storage, R, D>(
     radio: &mut R,
     context: &AppContext<P, S>,
@@ -1057,6 +1074,7 @@ where
         .with_config(|config| config.duty_cycle_percent())
         .await;
     let mut airtime_budget = AirtimeBudget::new(context.platform.now_millis(), duty_cycle_percent);
+    let mut rx_errors = 0;
     let mut noise_floor = radio_metrics::NoiseFloor::new(context.platform.now_millis());
 
     loop {
@@ -1097,6 +1115,9 @@ where
                 // Allow RX to settle if a transmission just restarted it.
                 delay.delay_ms(10).await;
                 let sample = radio.sample_noise_floor().await;
+                if sample.is_some() {
+                    rx_errors = 0;
+                }
                 context
                     .noise_floor_dbm
                     .set(noise_floor.complete(context.platform.now_millis(), sample));
@@ -1109,6 +1130,9 @@ where
             }
             RadioWait::Irq(Err(())) => Err(()),
         };
+        if received.is_ok() {
+            rx_errors = 0;
+        }
         match received {
             Ok(None) => continue,
             Ok(Some(packet)) => {
@@ -1152,6 +1176,13 @@ where
                 context.record_packet_error();
                 error!("Radio RX: packet error");
                 delay.delay_ms(1000).await;
+                // Give ordinary RX re-arming two chances before resetting
+                // the chip. Preserve airtime accounting and pending work.
+                rx_errors += 1;
+                if rx_errors == 3 {
+                    start_radio(async || radio.start(radio_config).await, delay, health).await;
+                    rx_errors = 0;
+                }
             }
         }
     }
@@ -1838,6 +1869,34 @@ enum ForwardDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_retries_with_a_cap_and_stops_on_success() {
+        struct Delay(Vec<u32>);
+        impl DelayNs for Delay {
+            async fn delay_ns(&mut self, _: u32) {
+                unreachable!()
+            }
+            async fn delay_ms(&mut self, ms: u32) {
+                self.0.push(ms);
+            }
+        }
+        let mut attempts = 0;
+        let mut delay = Delay(Vec::new());
+        embassy_futures::block_on(start_radio(
+            async || {
+                attempts += 1;
+                if attempts < 9 { Err(()) } else { Ok(()) }
+            },
+            &mut delay,
+            &Health::default(),
+        ));
+        assert_eq!(attempts, 9);
+        assert_eq!(
+            delay.0,
+            [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]
+        );
+    }
 
     fn ack_packet(size: usize, len: usize, remaining: Option<u8>) -> Packet {
         let hash = alloc::vec![0x42; len];

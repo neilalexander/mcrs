@@ -7,7 +7,7 @@ use crate::{
 };
 use alloc::{boxed::Box, string::String};
 use core::future::Future;
-use defmt::{error, info};
+use defmt::info;
 use embassy_futures::{
     join::{join, join3, join5},
     select::{Either3, select3},
@@ -150,15 +150,8 @@ where
 {
     radio.set_console_log(crate::platform::log_fmt);
     let config = context.with_config(|config| config.radio()).await;
-    if radio.start(config).await.is_err() {
-        error!("Radio: start failed");
-        // Keep the CLI running so the settings can be fixed before rebooting.
-        health.radio_start_failed();
-        loop {
-            core::future::pending::<()>().await;
-        }
-    }
     let mut delay = context.platform.delay();
+    app::start_radio(async || radio.start(config).await, &mut delay, health).await;
     join(
         app::radio_loop(radio, context, config, &mut delay, health),
         periodic::startup_advert(context),

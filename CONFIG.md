@@ -140,6 +140,17 @@ Telnet has the same privilege level as the serial console and requires no additi
 | `set multi.acks <state>` | `0` | `0`, `1` | Adds a multipart copy when forwarding direct ACKs, followed by the ordinary ACK 300 ms later. Incoming multipart ACKs are supported with either setting. |
 | `set loop.detect <mode>` | `minimal` | `off`, `minimal`, `moderate`, `strict` | Stops forwarding packets that appear to have visited this repeater already. `strict` rejects on the first match; `minimal` tolerates more matches with short identifiers. |
 
+### Automatic radio recovery
+
+The repeater retries failed radio initialization after 1, 2, 4, 8, 16 and 32
+seconds, then once a minute. The local CLI stays available during retries. Fix
+invalid settings there and reboot to apply them.
+
+Three consecutive receive errors trigger a radio reset with the original
+boot settings. This keeps the airtime budget and pending queues intact.
+Silence alone never causes a reset. The hardware watchdog still monitors
+both tasks while the radio retries, so a stalled attempt can trigger a reboot.
+
 ### Low voltage
 
 Low-voltage protection can help solar-powered repeaters avoid brownouts by putting the repeater into deep sleep when the battery voltage falls below the sleep threshold. It wakes when voltage reaches the wake threshold. 

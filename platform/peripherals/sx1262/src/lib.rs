@@ -163,22 +163,22 @@ where
 
     async fn start(&mut self, config: RadioConfig) -> Result<(), ()> {
         let log_fmt = self.log_fmt;
-        let Some(hardware) = self.hardware.take() else {
-            log_fmt(format_args!("sx1262: already started"));
-            return Err(());
-        };
-
-        match Started::new(hardware, config, self.log_fmt).await {
-            Ok(started) => {
-                log_fmt(format_args!("radio initialized"));
-                self.started = Some(started);
-                Ok(())
-            }
-            Err(error) => {
-                log_fmt(format_args!("failed to initialize sx1262: {error:?}"));
-                Err(())
-            }
+        if let Some(hardware) = self.hardware.take() {
+            // Retain the bus and pins before the first fallible I/O.
+            self.started = Some(Started::new(hardware, config, log_fmt).map_err(|error| {
+                log_fmt(format_args!("invalid sx1262 configuration: {error:?}"));
+            })?);
         }
+        let started = self.started()?;
+        if started.config != config {
+            log_fmt(format_args!("sx1262: changed settings require reboot"));
+            return Err(());
+        }
+        started.initialize().await.map_err(|error| {
+            log_fmt(format_args!("failed to initialize sx1262: {error:?}"));
+        })?;
+        log_fmt(format_args!("radio initialized"));
+        Ok(())
     }
 
     async fn start_receive(&mut self) -> Result<(), ()> {
@@ -222,13 +222,17 @@ where
 
     async fn sample_noise_floor(&mut self) -> Option<i16> {
         let log_fmt = self.log_fmt;
-        self.started()
-            .ok()?
-            .sample_noise_floor()
-            .await
-            .map_err(|error| log_fmt(format_args!("sx1262 noise floor: {error:?}")))
-            .ok()
-            .flatten()
+        let started = self.started().ok()?;
+        match started.sample_noise_floor().await {
+            Ok(sample) => sample,
+            Err(error) => {
+                // Force a real RX re-arm if an idle-channel probe failed.
+                // Silence or an in-progress packet alone requires no action.
+                started.listening = false;
+                log_fmt(format_args!("sx1262 noise floor: {error:?}"));
+                None
+            }
+        }
     }
 
     async fn transmit(&mut self, payload: &[u8]) -> Result<(), ()> {
@@ -264,7 +268,7 @@ where
     WAIT: Wait,
     DLY: DelayNs,
 {
-    async fn new(
+    fn new(
         hardware: Hardware<SPI, CTRL, WAIT, DLY>,
         config: RadioConfig,
         log_fmt: fn(fmt::Arguments<'_>),
@@ -274,13 +278,13 @@ where
             reset,
             dio1,
             busy,
-            mut delay,
+            delay,
             board,
             rx_enable,
         } = hardware;
 
         let interface = GenericSx126xInterfaceVariant::new(reset, dio1, busy, rx_enable, None)?;
-        let mut chip = Sx126x::new(
+        let chip = Sx126x::new(
             spi,
             interface,
             Config {
@@ -290,12 +294,6 @@ where
                 rx_boost: config.rx_boost,
             },
         );
-        chip.reset(&mut delay).await?;
-        chip.ensure_ready(RadioMode::Sleep).await?;
-        chip.set_standby().await?;
-        chip.init_lora(MESHCORE_SYNC_WORD).await?;
-        chip.set_tx_power_and_ramp_time(0, None, false).await?;
-
         let modulation_params = chip.create_modulation_params(
             spreading_factor(config.spreading_factor),
             bandwidth(config.bandwidth),
@@ -310,10 +308,6 @@ where
             IQ_INVERTED,
             &modulation_params,
         )?;
-        chip.calibrate_image(config.receive_frequency_hz).await?;
-        chip.set_modulation_params(&modulation_params).await?;
-        chip.set_channel(config.receive_frequency_hz).await?;
-
         Ok(Self {
             log_fmt,
             chip,
@@ -331,6 +325,28 @@ where
                 .div_ceil(u64::from(config.bandwidth.hz())) as u32
                 + 2_000,
         })
+    }
+
+    async fn initialize(&mut self) -> Result<(), RadioError> {
+        self.listening = false;
+        self.receiving_until_ms = None;
+        self.chip.reset(&mut self.delay).await?;
+        self.chip.ensure_ready(RadioMode::Sleep).await?;
+        self.chip.set_standby().await?;
+        self.chip.init_lora(MESHCORE_SYNC_WORD).await?;
+        self.chip.set_tx_power_and_ramp_time(0, None, false).await?;
+
+        self.chip
+            .calibrate_image(self.config.receive_frequency_hz)
+            .await?;
+        self.chip
+            .set_modulation_params(&self.modulation_params)
+            .await?;
+        self.chip
+            .set_channel(self.config.receive_frequency_hz)
+            .await?;
+
+        Ok(())
     }
 
     async fn start_receive(&mut self) -> Result<(), RadioError> {
