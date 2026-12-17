@@ -42,8 +42,8 @@ pub trait Radio {
     fn set_console_log(&mut self, _log_fmt: fn(fmt::Arguments<'_>)) {}
 
     /// Sets the radio up with `config`, failing if the chip can't use a
-    /// setting. The repeater calls this once, before any other method, and
-    /// runs without the radio if it fails.
+    /// setting. Must reset and reinitialize the chip on repeated calls with
+    /// the same configuration, including after a failed start.
     fn start(&mut self, config: RadioConfig) -> impl Future<Output = Result<(), ()>>;
 
     fn start_receive(&mut self) -> impl Future<Output = Result<(), ()>>;

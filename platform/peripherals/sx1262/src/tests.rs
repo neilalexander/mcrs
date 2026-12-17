@@ -16,6 +16,7 @@ const CAD_DETECTED: u16 = 0x100;
 #[derive(Default)]
 struct RadioState {
     flags: Cell<u16>,
+    fail_next_io: Cell<bool>,
     cad_result: Cell<u16>,
     cad_scans: Cell<u32>,
     standby_commands: Cell<u32>,
@@ -32,6 +33,9 @@ impl SpiErrorType for Spi<'_> {
 impl SpiDevice for Spi<'_> {
     async fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), Self::Error> {
         let radio = self.0;
+        if radio.fail_next_io.replace(false) {
+            return Err(ErrorKind::Other);
+        }
         let Operation::Write(command) = &ops[0] else {
             panic!("missing SPI command");
         };
@@ -121,8 +125,8 @@ fn run<T>(future: impl Future<Output = T>) -> T {
     result
 }
 
-fn start(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
-    let mut radio = Sx1262::new(
+fn new_radio(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
+    Sx1262::new(
         Spi(state),
         Pin,
         Pin,
@@ -130,8 +134,11 @@ fn start(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
         None,
         Delay,
         BoardConfig::heltec_v3(),
-    );
-    run(radio.start(RadioConfig {
+    )
+}
+
+fn config() -> RadioConfig {
+    RadioConfig {
         receive_frequency_hz: 869_618_000,
         spreading_factor: config::SpreadingFactor::Sf8,
         bandwidth: config::Bandwidth::Khz62_5,
@@ -140,8 +147,12 @@ fn start(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
         rx_boost: true,
         fem_rx_gain: true,
         fem_tx_gain: true,
-    }))
-    .unwrap();
+    }
+}
+
+fn start(state: &RadioState) -> Sx1262<Spi<'_>, Pin, Pin, Delay> {
+    let mut radio = new_radio(state);
+    run(radio.start(config())).unwrap();
     run(radio.start_receive()).unwrap();
     radio
 }
@@ -231,4 +242,44 @@ fn tx_checks_latched_status_when_dio1_never_asserts() {
         assert_eq!(state.flags.get(), 0);
         run(radio.start_receive()).unwrap();
     }
+}
+
+#[test]
+fn startup_io_failure_and_restart_keep_the_same_hardware() {
+    let state = RadioState::default();
+    let mut radio = new_radio(&state);
+    state.fail_next_io.set(true);
+    assert!(run(radio.start(config())).is_err());
+    run(radio.start(config())).unwrap();
+    run(radio.start_receive()).unwrap();
+    assert_eq!(state.rx_starts.get(), 1);
+
+    state.flags.set(PREAMBLE_DETECTED);
+    assert!(run(radio.read_received(&mut [0], 20)).unwrap().is_none());
+    assert!(radio.started().unwrap().receiving_until_ms.is_some());
+    run(radio.start(config())).unwrap();
+    assert!(radio.started().unwrap().receiving_until_ms.is_none());
+    run(radio.start_receive()).unwrap();
+    assert_eq!(state.rx_starts.get(), 2);
+
+    state.flags.set(RX_DONE);
+    let mut buffer = [0];
+    assert!(run(radio.read_received(&mut buffer, 21)).unwrap().is_some());
+    assert_eq!(buffer, [0x42]);
+}
+
+#[test]
+fn idle_probe_io_failure_forces_rx_rearm_but_pending_packet_does_not() {
+    let state = RadioState::default();
+    let mut radio = start(&state);
+    state.flags.set(RX_DONE);
+    assert_eq!(run(radio.sample_noise_floor()), None);
+    run(radio.start_receive()).unwrap();
+    assert_eq!(state.rx_starts.get(), 1);
+    assert_eq!(state.flags.get(), RX_DONE);
+    state.flags.set(0);
+    state.fail_next_io.set(true);
+    assert_eq!(run(radio.sample_noise_floor()), None);
+    run(radio.start_receive()).unwrap();
+    assert_eq!(state.rx_starts.get(), 2);
 }

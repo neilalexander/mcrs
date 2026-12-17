@@ -1,5 +1,4 @@
 //! Shared timing and progress checks for the hardware watchdog.
-use core::cell::Cell;
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, signal::Signal};
 use embassy_time::{Duration, Timer};
 
@@ -10,7 +9,6 @@ pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 #[derive(Default)]
 pub(crate) struct Health {
     radio_checked: Signal<NoopRawMutex, ()>,
-    radio_start_failed: Cell<bool>,
     handler_probe: Signal<NoopRawMutex, ()>,
     handler_checked: Signal<NoopRawMutex, ()>,
 }
@@ -22,11 +20,6 @@ impl Health {
         }
     }
 
-    pub(crate) fn radio_start_failed(&self) {
-        self.radio_start_failed.set(true);
-        self.radio_progress();
-    }
-
     pub(crate) async fn answer_handler_probe(&self) {
         self.handler_probe.wait().await;
         self.handler_checked.signal(());
@@ -36,9 +29,7 @@ impl Health {
         // Discard progress from before this check.
         self.radio_checked.reset();
         self.handler_probe.signal(());
-        if !self.radio_start_failed.get() {
-            self.radio_checked.wait().await;
-        }
+        self.radio_checked.wait().await;
         self.handler_checked.wait().await;
     }
 
@@ -80,23 +71,5 @@ mod tests {
         assert_eq!(second.as_mut().poll(&mut cx), Poll::Pending);
         block_on(health.answer_handler_probe());
         assert_eq!(second.as_mut().poll(&mut cx), Poll::Ready(()));
-    }
-
-    #[test]
-    fn explicit_radio_start_failure_keeps_the_handler_monitored() {
-        let health = Health::default();
-        let mut cx = Context::from_waker(Waker::noop());
-
-        let mut check = pin!(health.check());
-        assert_eq!(check.as_mut().poll(&mut cx), Poll::Pending);
-        health.radio_start_failed();
-        assert_eq!(check.as_mut().poll(&mut cx), Poll::Pending);
-        block_on(health.answer_handler_probe());
-        assert_eq!(check.as_mut().poll(&mut cx), Poll::Ready(()));
-
-        let mut next = pin!(health.check());
-        assert_eq!(next.as_mut().poll(&mut cx), Poll::Pending);
-        block_on(health.answer_handler_probe());
-        assert_eq!(next.as_mut().poll(&mut cx), Poll::Ready(()));
     }
 }
